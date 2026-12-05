@@ -42,6 +42,9 @@ Like Outify, this mod requires **Spotify Premium**.
   to play here. The speed slider always shows this phone's speed.
 - **Playback stability fixes:** no more random stops, no ANR kill while waiting for
   playback, and no dropouts at high speeds. See below.
+- **Spotify Connect fixes:** Outify keeps one entry in Spotify's device list, handing
+  playback to Outify from another device works reliably, and *Play next* no longer makes
+  the current song jump back.
 
 ## Technical details
 
@@ -119,10 +122,34 @@ service was created while audio was already playing (e.g. playback transferred f
 device, or the service recreated), the player received `AUDIOFOCUS_LOSS` and paused. The
 service no longer requests focus, and `Player` handles it alone.
 
+### Fix: one Connect device ID
+Every session rebuild used to create a new random Connect device ID, so Spotify's device
+list filled up with stale "Outify" entries. `rust/librespot-ffi/src/session.rs` now creates
+the ID once, stores it in the app's files dir and reuses it for every session.
+
+### Fix: taking playback over from another device
+When another device (e.g. the Spotify app) hands playback to Outify, the native player
+activates before the Dealer cluster update reaches the device roster. The app kept treating
+the old device as active, muted local output and sent song taps to it. The FFI layer now
+tracks native activation per runtime and reports this device as active until the roster
+catches up, and `SpircController` waits up to 3 s for that snapshot instead of checking once.
+
+### Fix: "Play next" jumped back
+*Play next* ("Inserted to queue") passed the inserted track to `setQueue` as the playing
+track. librespot's `handle_set_queue` then set the current track again and seeked to its
+wall-clock position estimate, which lags the real position above 1x (the player only
+corrects it when playback falls behind), so the song stalled and jumped back a few seconds.
+`SpircWrapper.playNext()` now passes no playing track, so only the upcoming tracks are
+replaced. Trade-off: librespot clears its previous-tracks history on that path, so
+*previous* restarts the current song after an insert. The full fix belongs in librespot and
+was reported as [iTomKo/Outify#60](https://github.com/iTomKo/Outify/issues/60).
+
 ### What's upstream
 The default-device activation and the ANR fix were contributed back and merged as
-[iTomKo/Outify#50](https://github.com/iTomKo/Outify/pull/50). The other fixes (audio focus,
-transport-control takeover, always-activate, background-start crash) are currently fork-only.
+[iTomKo/Outify#50](https://github.com/iTomKo/Outify/pull/50). The "Play next" bug is
+reported as [iTomKo/Outify#60](https://github.com/iTomKo/Outify/issues/60). The other fixes
+(audio focus, transport-control takeover, always-activate, background-start crash, Connect
+device ID, takeover from another device) are currently fork-only.
 
 ## Building on Windows
 
@@ -160,6 +187,27 @@ merging upstream).
 > `build-librespot.ps1` does the same, but under Windows PowerShell 5.1 it aborts on
 > cargo's normal progress output (`$ErrorActionPreference = "Stop"` treats stderr as an
 > error). Use the command above or PowerShell 7.
+
+**Non-ASCII Windows user name:** if your user folder contains characters like `ë`, linking
+fails with `ld.lld: error: cannot open C:/Users/...` for `crtbegin_so.o`, the Rust standard
+library and `-lc` / `-llog`. Pointing the environment at ASCII junctions isn't enough,
+because `rustc` and the NDK's `clang` resolve junctions back to the real path. Create the
+junctions once (from `cmd`), then pass both sysroots explicitly:
+```bat
+mklink /J C:\asdk "%LOCALAPPDATA%\Android\Sdk"
+mklink /J C:\rustup-ascii "%USERPROFILE%\.rustup"
+```
+```bash
+T="C:/rustup-ascii/toolchains/<toolchain, e.g. 1.97.1-x86_64-pc-windows-msvc>"
+N="C:/asdk/ndk/<29.x version>/toolchains/llvm/prebuilt/windows-x86_64"
+F="--sysroot=$T -Clink-arg=--sysroot=$N/sysroot -Clink-arg=-resource-dir=$N/lib/clang/<clang version, e.g. 20>"
+export RUSTUP_HOME="C:/rustup-ascii" ANDROID_SDK_ROOT="C:/asdk" ANDROID_HOME="C:/asdk" \
+  ANDROID_NDK_HOME="C:/asdk/ndk/<29.x version>" ANDROID_NDK_ROOT="C:/asdk/ndk/<29.x version>" \
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$F" \
+  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="$F"
+cd rust/librespot-ffi
+cargo ndk -t arm64-v8a -t armeabi-v7a --platform 21 -o ../../app/src/main/jniLibs build --release
+```
 
 ### 4. Build the APK
 ```bash
@@ -233,12 +281,17 @@ git fetch --no-recurse-submodules upstream
 git merge upstream/master
 git submodule update --init rust/deps/librespot
 ```
-Then rebuild the native library (step 3) and the APK. If the librespot commit upstream
-points at isn't public yet (this happened with 2.1.0), take `liblibrespot_ffi.so` for both
-ABIs from the `lib/` folder of upstream's official release APK for the same tag. This fork
-doesn't change any Rust code, so that library matches exactly. Files to check when upstream changes
-them: `playback/AudioEngine.kt`, `playback/Player.kt`, `core/spirc/SpircWrapper.kt`,
-`services/PlaybackService.kt` and `ui/screens/player/PlaybackSpeedControl.kt`.
+Then rebuild the native library (step 3) and the APK. The native library must be built from
+source: this fork changes `rust/librespot-ffi` (Connect device ID, takeover from another
+device), so the library in upstream's official APK lacks those fixes. The
+`rust/deps/librespot` submodule itself stays unmodified and points at upstream's librespot.
+If the librespot commit upstream points at isn't public yet (this happened with 2.1.0), the
+library can't be rebuilt until it is.
+
+Files to check when upstream changes them: `playback/AudioEngine.kt`, `playback/Player.kt`,
+`core/spirc/SpircWrapper.kt`, `core/spirc/SpircController.kt`, `services/PlaybackService.kt`,
+`ui/screens/player/PlaybackSpeedControl.kt`, and in `rust/librespot-ffi/src/`: `session.rs`,
+`spirc.rs` and `remote_playback.rs`.
 
 ## License
 Outify is licensed under [GPL-3.0](../LICENSE), and so is this fork. The full source of

@@ -30,6 +30,7 @@
 - **Speed is remembered** across restarts, track changes and app updates.
 - **Clean audio at high speed**: playback is resampled by Android's own audio pipeline, with no dropouts or clicks even at 3x.
 - **Reliable playback**: song taps and play / next / previous / seek are never silently ignored because Spotify thinks another device is still active. The app also no longer gets killed while waiting for playback to start.
+- **Spotify Connect fixes**: Outify keeps one entry in Spotify's device list, picking Outify from the Spotify app reliably moves playback here, and *Play next* no longer makes the current song jump back.
 
 Everything else from Outify is included and kept up to date: search, playlists, albums, artists and your library, lyrics, queue and radio, Spotify Connect remote control, Jams, a media notification and a dynamic Material 3 theme.
 
