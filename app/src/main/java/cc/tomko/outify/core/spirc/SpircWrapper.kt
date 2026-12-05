@@ -568,7 +568,12 @@ class SpircWrapper @Inject constructor(
                 val nextUris = nextTracks.map { it.uri }
                 val newQueue = arrayOf(trackUri) + nextUris.toTypedArray()
 
-                setQueue(newQueue, trackUri)
+                // No playing track: native then only replaces the upcoming tracks. Passing one
+                // makes it set the current track again and re-seek using its wall-clock
+                // position, which lags the real position above 1x speed, so the song jumped
+                // back a few seconds and stalled. Trade-off: native clears its previous-tracks
+                // history on this path.
+                setQueue(newQueue, null)
             }
         } catch (_: Exception) {
             false

@@ -1,4 +1,5 @@
 use std::{
+    path::Path,
     pin::Pin,
     sync::{
         Mutex, RwLock,
@@ -21,6 +22,12 @@ static USERNAME: OnceCell<Mutex<Option<String>>> = OnceCell::new();
 
 /// How often a rebuild is attempted before giving up.
 const MAX_REBUILD_ATTEMPTS: u32 = 3;
+
+/// File in the app's files dir that keeps this install's Spotify Connect device ID.
+const DEVICE_ID_FILE: &str = "connect_device_id";
+
+/// The Connect device ID every session of this process registers with.
+static DEVICE_ID: OnceCell<String> = OnceCell::new();
 
 pub fn init_session_container() {
     SESSION.get_or_init(|| RwLock::new(None));
@@ -78,10 +85,16 @@ pub async fn initialize_session() -> Result<(), librespot_core::Error> {
     trace!("cache initialized");
 
     let handle = rt.handle().clone();
-    let session_config = SessionConfig {
+    let mut session_config = SessionConfig {
         client_id: KEYMASTER_CLIENT_ID.to_owned(),
         ..Default::default()
     };
+    // librespot's default is a new random ID per session. Every rebuild would then
+    // register another "Outify" device and leave the previous one in Spotify's
+    // device list, where it can stay the active device and swallow transfers.
+    session_config.device_id = DEVICE_ID
+        .get_or_init(|| load_or_create_device_id(&os_files_dir, session_config.device_id.clone()))
+        .clone();
     let session = Session::with_handle(session_config, Some(cache), handle);
 
     crate::collection::start(&session).await;
@@ -91,6 +104,29 @@ pub async fn initialize_session() -> Result<(), librespot_core::Error> {
     start_shutdown_listener(&session);
     debug!("session initialized");
     Ok(())
+}
+
+/// Reads the saved Connect device ID, or saves `fresh` as it when none is usable.
+/// A failed save still returns `fresh`, which then holds for this process.
+fn load_or_create_device_id(dir: &Path, fresh: String) -> String {
+    let path = dir.join(DEVICE_ID_FILE);
+    if let Ok(saved) = std::fs::read_to_string(&path) {
+        let saved = saved.trim();
+        if is_valid_device_id(saved) {
+            return saved.to_owned();
+        }
+        warn!("ignoring unusable saved Connect device id");
+    }
+    let tmp = dir.join(format!("{DEVICE_ID_FILE}.tmp"));
+    match std::fs::write(&tmp, &fresh).and_then(|_| std::fs::rename(&tmp, &path)) {
+        Ok(()) => info!("created Connect device id"),
+        Err(e) => warn!("cannot save Connect device id, it holds for this process only: {e}"),
+    }
+    fresh
+}
+
+fn is_valid_device_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 // Connects the already initialized session
@@ -336,4 +372,41 @@ where
         .ok_or_else(|| librespot_core::Error::internal("Session not created"))?;
 
     Ok(f(session).await)
+}
+
+#[cfg(test)]
+mod device_id_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("outify-device-id-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn first_id_is_saved_and_reused() {
+        let dir = temp_dir("reuse");
+        let first = load_or_create_device_id(&dir, "0123-abcd".into());
+        let second = load_or_create_device_id(&dir, "ffff-0000".into());
+        assert_eq!(first, "0123-abcd");
+        assert_eq!(second, "0123-abcd");
+        assert!(!dir.join(format!("{DEVICE_ID_FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn unusable_saved_id_is_replaced() {
+        let dir = temp_dir("replace");
+        std::fs::write(dir.join(DEVICE_ID_FILE), "not a device id!").unwrap();
+        assert_eq!(load_or_create_device_id(&dir, "abc-123".into()), "abc-123");
+        assert_eq!(std::fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), "abc-123");
+    }
+
+    #[test]
+    fn id_survives_when_saving_fails() {
+        let missing = std::env::temp_dir().join("outify-device-id-missing").join("nested");
+        let _ = std::fs::remove_dir_all(&missing);
+        assert_eq!(load_or_create_device_id(&missing, "abc".into()), "abc");
+    }
 }

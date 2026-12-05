@@ -29,6 +29,8 @@ private const val TAG = "SpircController"
 
 /** Upper bound for [SpircController.restartAndAwaitReady]. */
 private const val RESTART_TIMEOUT_MS = 30_000L
+/** How long a native activation may wait for the Connect snapshot to name this device. */
+private val ACTIVATION_SNAPSHOT_TIMEOUT = 3_000.milliseconds
 
 /**
  * Owns the spirc lifecycle.
@@ -192,10 +194,17 @@ class SpircController @Inject constructor(
         Spirc.deviceCallback(object : SpircDeviceCallback {
             override fun becameActive() {
                 // Reconcile through the generation-checked snapshot, not a delayed JNI event.
+                // The snapshot is sampled every 500 ms, so a takeover from another device
+                // (e.g. picking Outify in Spotify) reaches it after this event: wait for it.
                 spirc.scope.launch {
-                    if (spirc.isUsable && spirc.connectPlayback.snapshot.value?.isLocal == true) {
+                    val local = withTimeoutOrNull(ACTIVATION_SNAPSHOT_TIMEOUT) {
+                        spirc.connectPlayback.snapshot.first { it?.isLocal == true }
+                    }
+                    if (local != null && spirc.isUsable) {
                         playbackStateHolder.setActiveDevice(true)
                         spirc.startPlaybackService()
+                    } else {
+                        Log.w(TAG, "native device became active but the Connect snapshot stayed non-local")
                     }
                 }
             }

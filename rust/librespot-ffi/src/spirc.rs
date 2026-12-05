@@ -96,7 +96,26 @@ static PLAYBACK_INTENT: crate::playback_intent::PlaybackIntent =
 static IS_SHUFFLING: AtomicBool = AtomicBool::new(false);
 static REPEAT_MODE: AtomicU8 = AtomicU8::new(RepeatMode::Off as u8);
 static LAST_POSITION: AtomicU32 = AtomicU32::new(0);
-static IS_DEVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Generation of the runtime whose own Connect player was last activated, 0 when none.
+/// The player emits SessionConnected/SessionClientChanged only from its own activation
+/// and SessionDisconnected when it hands playback away, so this is authoritative even
+/// while the Dealer roster has not caught up yet.
+static LOCAL_ACTIVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn mark_locally_active(generation: u64) {
+    if generation == RUNTIME_GENERATION.load(Ordering::Relaxed) {
+        LOCAL_ACTIVE_GENERATION.store(generation, Ordering::Release);
+    }
+}
+
+fn mark_locally_inactive(generation: u64) {
+    let _ = LOCAL_ACTIVE_GENERATION.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// Whether the player of runtime `generation` is the active Connect device.
+fn locally_active(generation: u64) -> bool {
+    generation != 0 && LOCAL_ACTIVE_GENERATION.load(Ordering::Acquire) == generation
+}
 
 pub fn set_playback_paused(paused: bool) {
     PLAYBACK_INTENT.set_paused(paused);
@@ -291,7 +310,7 @@ impl SpircRuntime {
         tokio::spawn(async move {
             let mut rx = event_rx;
             while let Some(ev) = rx.recv().await {
-                handle_event(ev);
+                handle_event(ev, generation);
             }
             info!("spirc runtime event receiver closed");
         });
@@ -599,14 +618,21 @@ pub async fn devices() -> Result<crate::types::responses::DevicesResponse, libre
 /// A read of the existing cache, never a second registration or HTTP request.
 pub fn playback_snapshot() -> Result<crate::remote_playback::Snapshot, librespot_core::Error> {
     let (spirc, generation, identity) = device_runtime(None)?;
-    let roster = spirc.current_connect_devices()?;
+    let local = spirc.session().device_id().to_owned();
+    let mut roster = spirc.current_connect_devices()?;
     crate::collection_session::ensure_current(&identity)?;
     if !is_current_runtime(&spirc, generation) {
         return Err(librespot_core::Error::unavailable("Connect runtime was replaced"));
     }
+    if locally_active(generation) && roster.active_device_id != local {
+        // Our player took over (e.g. picked in Spotify's device list) before a Dealer
+        // cluster update said so. Without this the app keeps routing to the old device.
+        debug!("Connect roster still names <{}> while this device is active", roster.active_device_id);
+        roster = crate::remote_playback::assume_local_active(roster, &local, is_playing());
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_err(librespot_core::Error::internal)?.as_millis() as i64;
-    Ok(crate::remote_playback::snapshot(&roster, spirc.session().device_id().to_owned(),
+    Ok(crate::remote_playback::snapshot(&roster, local,
         identity, generation, now, spirc.session().time_delta().saturating_mul(1000)))
 }
 
@@ -685,7 +711,7 @@ fn pending_command_expired(generation: u64) -> Option<&'static str> {
 }
 
 // Handles each player event accordingly
-fn handle_event(event: PlayerEvent) {
+fn handle_event(event: PlayerEvent, generation: u64) {
     match event {
         PlayerEvent::Playing {
             play_request_id: _,
@@ -788,31 +814,24 @@ fn handle_event(event: PlayerEvent) {
                 client_id, client_name, client_brand_name, client_model_name
             );
 
-            let session = match with_session(|s| s.clone()) {
-                Ok(s) => s,
-                Err(_) => {
-                    error!("session not available for device state check");
-                    return;
-                }
-            };
-
-            let our_device_id = session.device_id();
-            let is_now_active = client_id == our_device_id || client_brand_name.is_empty();
-
-            IS_DEVICE_ACTIVE.store(is_now_active, std::sync::atomic::Ordering::Relaxed);
-            notify_device_state(is_now_active);
+            // Emitted only by this player's own activation. `client_id` names the
+            // Spotify app that sent the command, never a Connect device ID.
+            mark_locally_active(generation);
+            notify_device_state(true);
         }
 
         PlayerEvent::SessionConnected {
             connection_id: _,
             user_name: _,
         } => {
+            mark_locally_active(generation);
             notify_device_state(true);
         }
         PlayerEvent::SessionDisconnected {
             connection_id: _,
             user_name: _,
         } => {
+            mark_locally_inactive(generation);
             notify_device_state(false);
         }
         PlayerEvent::VolumeChanged { volume } => {
@@ -966,6 +985,7 @@ pub fn teardown_runtime(reason: &str) {
 
     if let Some(runtime) = taken {
         info!("tearing down spirc runtime ({reason})");
+        mark_locally_inactive(runtime.generation);
         clear_command_ack();
         runtime.shutdown();
     }
@@ -1018,6 +1038,13 @@ pub fn diagnostics() -> Vec<(&'static str, String)> {
         ("session", presence(crate::session::session_present())),
         ("runtime", presence(runtime_present())),
         ("task alive", task_alive().to_string()),
+        (
+            "Connect device",
+            match with_spirc(|rt| (rt.spirc.session().device_id().to_owned(), rt.generation)) {
+                Ok((id, generation)) => format!("{id} (active here: {})", locally_active(generation)),
+                Err(_) => "unavailable".to_string(),
+            },
+        ),
         ("command ack", command_ack_diagnostics().to_string()),
         (
             "username",
@@ -1254,6 +1281,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_activation_follows_only_the_current_runtime() {
+        let current = RUNTIME_GENERATION.load(Ordering::Relaxed);
+        let stale = current + 1_000;
+        mark_locally_active(stale);
+        assert!(!locally_active(stale));
+        mark_locally_active(current);
+        assert_eq!(locally_active(current), current != 0);
+        mark_locally_inactive(stale);
+        assert_eq!(locally_active(current), current != 0);
+        mark_locally_inactive(current);
+        assert!(!locally_active(current));
+    }
+
+    #[test]
     fn smart_transfer_preserves_paused_remote_sessions_by_default() {
         assert!(!ALLOW_TRANSFER_FROM_PAUSED_REMOTE.load(Ordering::Relaxed));
     }
@@ -1261,7 +1302,7 @@ mod tests {
     #[test]
     fn playback_mode_events_update_cached_load_and_reconnect_settings() {
         for shuffle in [true, false] {
-            handle_event(PlayerEvent::ShuffleChanged { shuffle });
+            handle_event(PlayerEvent::ShuffleChanged { shuffle }, 0);
             assert_eq!(IS_SHUFFLING.load(Ordering::Relaxed), shuffle);
         }
 
@@ -1272,7 +1313,7 @@ mod tests {
             (true, false, RepeatMode::All),
             (false, false, RepeatMode::Off),
         ] {
-            handle_event(PlayerEvent::RepeatChanged { context, track });
+            handle_event(PlayerEvent::RepeatChanged { context, track }, 0);
             assert_eq!(
                 RepeatMode::from_u8(REPEAT_MODE.load(Ordering::Relaxed)),
                 expected,
@@ -1452,7 +1493,7 @@ mod tests {
             play_request_id: 1,
             track_id,
             position_ms: 1_000,
-        });
+        }, 0);
 
         assert!(
             PENDING_COMMAND.get().unwrap().lock().unwrap().is_none(),

@@ -113,6 +113,20 @@ fn allowed(roster: &ConnectDevices, action: &str) -> bool {
         && (action != "seek_to" || p.duration > 0)
 }
 
+/// A roster in which this device is the active one, for when our own player was
+/// activated but no Dealer cluster update has reported it yet. The old player state
+/// is kept only as a placeholder; its play state follows our player.
+pub fn assume_local_active(mut roster: ConnectDevices, local: &str, playing: bool) -> ConnectDevices {
+    roster.active_device_id = local.to_owned();
+    roster.is_playing = playing;
+    if let Some(p) = roster.player_state.as_mut() {
+        p.is_playing = playing;
+        p.is_paused = !playing;
+        p.is_buffering = false;
+    }
+    roster
+}
+
 pub fn snapshot(
     roster: &ConnectDevices,
     local: String,
@@ -409,6 +423,19 @@ mod tests {
                 play: None,
             },
         )
+    }
+
+    #[test]
+    fn locally_activated_device_is_reported_as_the_active_one() {
+        let (roster, command) = fixture();
+        let local = assume_local_active(roster, "local", false);
+        let snap = snapshot(&local, "local".into(), command.target.session.clone(), 7, 10000, 0);
+        assert_eq!(snap.target.device_id, "local");
+        assert_eq!(snap.local_device_id, "local");
+        assert!(!snap.playing);
+        assert_eq!(snap.uri, "spotify:track:abc");
+        // A command aimed at the device that lost playback no longer validates.
+        assert!(validate(&local, &command, "local").is_err());
     }
 
     #[test]
