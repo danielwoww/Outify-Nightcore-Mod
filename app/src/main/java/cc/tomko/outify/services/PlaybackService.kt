@@ -147,6 +147,7 @@ class PlaybackService : MediaLibraryService(),
     private val becomingNoisyListener = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            if (cc.tomko.outify.BuildConfig.DEBUG) android.util.Log.i("OutifyPause", "audio becoming noisy, playWhenReady=${player.playWhenReady}")
             if (playbackStateHolder.localPlaybackAllowed && player.playWhenReady) player.pause()
         }
     }

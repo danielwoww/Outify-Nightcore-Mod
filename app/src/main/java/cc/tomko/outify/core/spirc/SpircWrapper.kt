@@ -306,7 +306,10 @@ class SpircWrapper @Inject constructor(
 
         makeThisDeviceActive()
         startForegroundPlaybackService()
-        return Spirc.setQueue(uris, playingTrackUri)
+        if (!cc.tomko.outify.BuildConfig.DEBUG) return Spirc.setQueue(uris, playingTrackUri)
+        return cc.tomko.outify.debug.HangWatchdog.timed("Spirc.setQueue(${uris.size} uris, playing=$playingTrackUri)") {
+            Spirc.setQueue(uris, playingTrackUri)
+        }
     }
 
     @Synchronized
@@ -582,7 +585,8 @@ class SpircWrapper @Inject constructor(
     override suspend fun playNext(trackUri: String): Boolean {
         return try {
             withContext(Dispatchers.IO) {
-                val nextTracks: List<QueueTrackDto> = nextTracks()
+                val nextTracks: List<QueueTrackDto> =
+                    cc.tomko.outify.debug.HangWatchdog.timed("playNext: nextTracks()") { nextTracks() }
 
                 val nextUris = nextTracks.map { it.uri }
                 val newQueue = arrayOf(trackUri) + nextUris.toTypedArray()

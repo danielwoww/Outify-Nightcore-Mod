@@ -1,7 +1,9 @@
 package cc.tomko.outify.services
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -63,11 +65,37 @@ class MediaLibrarySessionCallback @Inject constructor(
         )
     }
 
+    // DEBUG: log who sends each transport command, to find unexplained pauses and skips.
+    override fun onPlayerCommandRequest(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        playerCommand: Int
+    ): Int {
+        if (cc.tomko.outify.BuildConfig.DEBUG) {
+            Log.i("OutifyPause", "player command $playerCommand from ${controller.packageName} (uid ${controller.uid}, trusted=${controller.isTrusted})")
+        }
+        return super.onPlayerCommandRequest(session, controller, playerCommand)
+    }
+
+    override fun onMediaButtonEvent(
+        session: MediaSession,
+        controllerInfo: MediaSession.ControllerInfo,
+        intent: Intent
+    ): Boolean {
+        if (cc.tomko.outify.BuildConfig.DEBUG) {
+            Log.i("OutifyPause", "media button from ${controllerInfo.packageName}: ${intent.extras?.get(Intent.EXTRA_KEY_EVENT)}")
+        }
+        return super.onMediaButtonEvent(session, controllerInfo, intent)
+    }
+
     override fun onPlaybackResumption(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
         isForPlayback: Boolean
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (cc.tomko.outify.BuildConfig.DEBUG) {
+            Log.i("OutifyPause", "playback resumption from ${controller.packageName}, forPlayback=$isForPlayback: restarting spirc")
+        }
         scope.launch {
             spircController.restart()
         }

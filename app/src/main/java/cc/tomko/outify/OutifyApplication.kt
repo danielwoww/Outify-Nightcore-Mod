@@ -79,6 +79,13 @@ class OutifyApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
 
+        if (BuildConfig.DEBUG) {
+            cc.tomko.outify.debug.HangWatchdog.start()
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build()
+            )
+        }
+
         // Android <= 12: prevent Rust temp_dir() from using /data/local/tmp.
         Os.setenv("TMPDIR", cacheDir.absolutePath, true)
         Log.i("OutifyTMP", "TMPDIR=${System.getenv("TMPDIR")}")

@@ -149,6 +149,7 @@ class Player @Inject constructor(
                 }
 
                 override fun onPlayingStatus(playing: Boolean) {
+                    if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "native playing=$playing localAllowed=${stateHolder.localPlaybackAllowed} intent=${stateHolder.playbackIntent.state.value}")
                     val generation = stateHolder.captureLocalEvent()
                     if (!stateHolder.localPlaybackAllowed) {
                         engine.pause(); return
@@ -209,9 +210,8 @@ class Player @Inject constructor(
             }
 
             override fun executePlayerCommand(command: Int) {
-                if (!stateHolder.localPlaybackAllowed) {
-                    engine.pause(); return
-                }
+                if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "audio focus command $command localAllowed=${stateHolder.localPlaybackAllowed}")
+                if (!stateHolder.localPlaybackAllowed) { engine.pause(); return }
                 when (command) {
                     AudioFocusManager.PLAYER_COMMAND_WAIT_FOR_CALLBACK,
                     AudioFocusManager.PLAYER_COMMAND_DO_NOT_PLAY -> {
@@ -235,9 +235,8 @@ class Player @Inject constructor(
         audioFocusManager.setAudioAttributes(PlaybackService.AUDIO_ATTRIBUTES)
         scope.launch {
             stateHolder.playbackIntent.state.collect { intent ->
-                if (!stateHolder.localPlaybackAllowed) {
-                    engine.pause(); return@collect
-                }
+                if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "intent $intent localAllowed=${stateHolder.localPlaybackAllowed}")
+                if (!stateHolder.localPlaybackAllowed) { engine.pause(); return@collect }
                 if (!intent.canPlay) {
                     engine.pause()
                     stateHolder.setPlaying(false)
@@ -276,7 +275,12 @@ class Player @Inject constructor(
         scope.launch {
             var audio: PlayableAudio? = null
             var outputPlaying = false
+            var lastAllowed: Boolean? = null
             stateHolder.state.collect { state ->
+                if (cc.tomko.outify.BuildConfig.DEBUG && lastAllowed != stateHolder.localPlaybackAllowed) {
+                    lastAllowed = stateHolder.localPlaybackAllowed
+                    Log.i("OutifyPause", "localPlaybackAllowed=$lastAllowed playing=${state.isPlaying} audio=${state.currentAudio?.uri}")
+                }
                 if (!stateHolder.localPlaybackAllowed) {
                     engine.pause()
                     audioFocusManager.updateAudioFocus(false, STATE_IDLE)
@@ -403,6 +407,7 @@ class Player @Inject constructor(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleSetPlayWhenReady($playWhenReady) localAllowed=${stateHolder.localPlaybackAllowed}")
         if (!stateHolder.localPlaybackAllowed) {
             if (playWhenReady) spirc.playerPlay() else spirc.playerPause()
             return Futures.immediateVoidFuture()
@@ -434,6 +439,7 @@ class Player @Inject constructor(
         seekCommand: Int
     ): ListenableFuture<*> {
 //        spirc.seekTo(mediaItemIndex, positionMs)
+        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleSeek command=$seekCommand pos=$positionMs")
         when (seekCommand) {
             COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> spirc.playerPrevious()
             COMMAND_SEEK_TO_PREVIOUS -> spirc.playerPrevious()
@@ -449,6 +455,7 @@ class Player @Inject constructor(
     }
 
     override fun handleStop(): ListenableFuture<*> {
+        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleStop")
         spirc.playerPause()
         engine.pause()
         audioFocusManager.updateAudioFocus(false, STATE_IDLE)
