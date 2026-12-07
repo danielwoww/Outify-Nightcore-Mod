@@ -77,6 +77,10 @@ class Player @Inject constructor(
 
     private var artworkJob: Job? = null
 
+    /** Last play state the native player reported, including while playback was not local. */
+    @Volatile
+    private var nativePlaying = false
+
     var engine: AudioEngine =
         AudioEngine(
             application.applicationContext,
@@ -150,6 +154,7 @@ class Player @Inject constructor(
 
                 override fun onPlayingStatus(playing: Boolean) {
                     if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "native playing=$playing localAllowed=${stateHolder.localPlaybackAllowed} intent=${stateHolder.playbackIntent.state.value}")
+                    nativePlaying = playing
                     val generation = stateHolder.captureLocalEvent()
                     if (!stateHolder.localPlaybackAllowed) {
                         engine.pause(); return
@@ -276,7 +281,17 @@ class Player @Inject constructor(
             var audio: PlayableAudio? = null
             var outputPlaying = false
             var lastAllowed: Boolean? = null
+            var wasAllowed = false
             stateHolder.state.collect { state ->
+                val allowed = stateHolder.localPlaybackAllowed
+                if (allowed && !wasAllowed && nativePlaying && !state.isPlaying
+                    && stateHolder.playbackIntent.canPlay
+                ) {
+                    // Playback became local again while the native player kept playing, e.g. after
+                    // a Dealer reconnect. Its "playing" event was dropped meanwhile; re-apply it.
+                    scope.launch { stateHolder.setPlaying(true) }
+                }
+                wasAllowed = allowed
                 if (cc.tomko.outify.BuildConfig.DEBUG && lastAllowed != stateHolder.localPlaybackAllowed) {
                     lastAllowed = stateHolder.localPlaybackAllowed
                     Log.i("OutifyPause", "localPlaybackAllowed=$lastAllowed playing=${state.isPlaying} audio=${state.currentAudio?.uri}")
