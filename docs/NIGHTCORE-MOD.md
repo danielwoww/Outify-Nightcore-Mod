@@ -144,12 +144,24 @@ replaced. Trade-off: librespot clears its previous-tracks history on that path, 
 *previous* restarts the current song after an insert. The full fix belongs in librespot and
 was reported as [iTomKo/Outify#60](https://github.com/iTomKo/Outify/issues/60).
 
+### Fix: playback stopped after the autoplay songs
+After an album or playlist ends, autoplay plays a batch of similar songs and fetches the
+next batch when they run low. librespot added that batch to the album's list, which playback
+had already left, so once the first batch (about 50 songs) was used up playback stopped and
+jumped back to the first autoplay song, paused. librespot now adds it to the autoplay list
+(`connect/src/state/context.rs`, `connect/src/context_resolver.rs`). This is a librespot
+change, so the `rust/deps/librespot` submodule points at
+[danielwoww/librespot](https://github.com/danielwoww/librespot)
+(branch `fix/autoplay-append-to-autoplay-context`) until
+[iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4) is merged.
+
 ### What's upstream
 The default-device activation and the ANR fix were contributed back and merged as
 [iTomKo/Outify#50](https://github.com/iTomKo/Outify/pull/50). The "Play next" bug is
 reported as [iTomKo/Outify#60](https://github.com/iTomKo/Outify/issues/60). The other fixes
 (audio focus, transport-control takeover, always-activate, background-start crash, Connect
-device ID, takeover from another device) are currently fork-only.
+device ID, takeover from another device) are currently fork-only. The autoplay fix is
+proposed as [iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4).
 
 ## Building on Windows
 
@@ -284,9 +296,16 @@ git submodule update --init rust/deps/librespot
 Then rebuild the native library (step 3) and the APK. The native library must be built from
 source: this fork changes `rust/librespot-ffi` (Connect device ID, takeover from another
 device), so the library in upstream's official APK lacks those fixes. The
-`rust/deps/librespot` submodule itself stays unmodified and points at upstream's librespot.
-If the librespot commit upstream points at isn't public yet (this happened with 2.1.0), the
-library can't be rebuilt until it is.
+`rust/deps/librespot` submodule points at
+[danielwoww/librespot](https://github.com/danielwoww/librespot): upstream's librespot plus the
+autoplay fix ([iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4)).
+
+When upstream moves its librespot pointer, a merge conflicts on `rust/deps/librespot`. Rebase
+the fix branch in `danielwoww/librespot` onto upstream's new librespot commit, push it, and
+commit the rebased commit. Once #4 is merged upstream, point `.gitmodules` back at
+`https://github.com/iTomKo/librespot` and take upstream's pointer. If the librespot commit
+upstream points at isn't public yet (this happened with 2.1.0), the library can't be rebuilt
+until it is.
 
 Files to check when upstream changes them: `playback/AudioEngine.kt`, `playback/Player.kt`,
 `core/spirc/SpircWrapper.kt`, `core/spirc/SpircController.kt`, `services/PlaybackService.kt`,
