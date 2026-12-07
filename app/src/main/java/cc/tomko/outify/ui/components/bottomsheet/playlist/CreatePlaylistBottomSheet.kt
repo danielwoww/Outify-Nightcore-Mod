@@ -1,7 +1,5 @@
 package cc.tomko.outify.ui.components.bottomsheet.playlist
 
-import cc.tomko.outify.R
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cc.tomko.outify.R
 import cc.tomko.outify.ui.notifications.InAppNotificationController
 import cc.tomko.outify.ui.viewmodel.bottomsheet.CreatePlaylistViewModel
 import kotlinx.coroutines.launch
@@ -61,6 +60,8 @@ fun CreatePlaylistBottomSheet(
     initialDescription: String = "",
     initialPublic: Boolean = true,
     initialCollaborative: Boolean = false,
+    canEditMetadata: Boolean = false,
+    canModifyPermissions: Boolean = false,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -79,7 +80,10 @@ fun CreatePlaylistBottomSheet(
             result.fold(
                 onSuccess = { id ->
                     if (isEditMode) {
-                        InAppNotificationController.show(context.getString(R.string.toast_playlist_updated), durationMillis = 2000L)
+                        InAppNotificationController.show(
+                            context.getString(R.string.toast_playlist_updated),
+                            durationMillis = 2000L
+                        )
                     }
                     onDismiss()
                     onCreated(id)
@@ -130,7 +134,9 @@ fun CreatePlaylistBottomSheet(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Text(
-                    text = if (isEditMode) stringResource(R.string.createplaylist_edit_title) else stringResource(R.string.createplaylist_create_title),
+                    text = if (isEditMode) stringResource(R.string.createplaylist_edit_title) else stringResource(
+                        R.string.createplaylist_create_title
+                    ),
                     style = MaterialTheme.typography.headlineMediumEmphasized,
                     fontWeight = FontWeight.Black,
                 )
@@ -138,75 +144,79 @@ fun CreatePlaylistBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.playlist_name)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text(stringResource(R.string.playlist_desc_optional)) },
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.playlist_public),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = if (isPublic) "Anyone can see this playlist" else "Only you can see this playlist",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = isPublic,
-                    onCheckedChange = { isPublic = it },
-                    enabled = !isCollaborative,
+            if(canEditMetadata) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.playlist_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text(stringResource(R.string.playlist_desc_optional)) },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.playlist_collaborative),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = stringResource(R.string.playlist_others),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if(canModifyPermissions) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.playlist_public),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (isPublic) "Anyone can see this playlist" else "Only you can see this playlist",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = isPublic,
+                        onCheckedChange = { isPublic = it },
+                        enabled = !isCollaborative,
                     )
                 }
-                Switch(
-                    checked = isCollaborative,
-                    onCheckedChange = { collaborative ->
-                        isCollaborative = collaborative
-                        if (collaborative) isPublic = false
-                    },
-                )
-            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.playlist_collaborative),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = stringResource(R.string.playlist_others),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = isCollaborative,
+                        onCheckedChange = { collaborative ->
+                            isCollaborative = collaborative
+                            if (collaborative) isPublic = false
+                        },
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

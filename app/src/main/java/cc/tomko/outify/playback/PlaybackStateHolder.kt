@@ -1,11 +1,11 @@
 package cc.tomko.outify.playback
 
-import cc.tomko.outify.core.model.PlayableAudio
 import cc.tomko.outify.core.connect.ConnectPlayback
 import cc.tomko.outify.core.connect.ConnectTarget
 import cc.tomko.outify.core.connect.metadataScope
-import cc.tomko.outify.playback.model.PlaybackOwner
+import cc.tomko.outify.core.model.PlayableAudio
 import cc.tomko.outify.playback.model.PlayState
+import cc.tomko.outify.playback.model.PlaybackOwner
 import cc.tomko.outify.playback.model.PlaybackState
 import cc.tomko.outify.playback.model.PositionInfo
 import cc.tomko.outify.playback.model.RepeatMode
@@ -72,8 +72,11 @@ class PlaybackStateHolder @Inject constructor() {
     private var lastBufferEventAtMs = 0L
 
     val localPlaybackAllowed: Boolean get() = state.value.owner == PlaybackOwner.LOCAL
-    fun captureLocalEvent(): Long? = state.value.takeIf { it.owner == PlaybackOwner.LOCAL }?.localGeneration
-    fun acceptsLocalEvent(generation: Long?): Boolean = generation != null && captureLocalEvent() == generation
+    fun captureLocalEvent(): Long? =
+        state.value.takeIf { it.owner == PlaybackOwner.LOCAL }?.localGeneration
+
+    fun acceptsLocalEvent(generation: Long?): Boolean =
+        generation != null && captureLocalEvent() == generation
 
     /** Native decoder setters must never mutate another device's presentation. */
     private inline fun updateLocal(transform: (PlaybackState) -> PlaybackState) {
@@ -94,24 +97,30 @@ class PlaybackStateHolder @Inject constructor() {
                 // Decoder metadata wins; an unresolved snapshot placeholder must still advance
                 // when a track selected during a handoff reaches the local player.
                 val sameTrack = old.owner == PlaybackOwner.LOCAL &&
-                    old.currentAudio?.uri == snapshot.uri
+                        old.currentAudio?.uri == snapshot.uri
                 if (sameTrack) {
                     if (!snapshot.buffering && snapshot.sampledAtMs >= lastBufferEventAtMs) {
                         old.copy(isBuffering = false, state = PlayState.READY)
                     } else old
                 } else if (old.owner == PlaybackOwner.LOCAL && old.currentAudio?.let {
-                    !it.isMetadataPlaceholder()
-                } == true) old else PlaybackState(
+                        !it.isMetadataPlaceholder()
+                    } == true) old else PlaybackState(
                     owner = PlaybackOwner.LOCAL, isActiveDevice = true,
                     localGeneration = if (old.owner == PlaybackOwner.LOCAL) old.localGeneration else localGeneration.incrementAndGet(),
                     currentAudio = placeholder(snapshot),
                     isPlaying = snapshot.playing && playbackIntent.canPlay,
                     isBuffering = snapshot.buffering,
                     state = if (snapshot.buffering) PlayState.BUFFERING else PlayState.READY,
-                    position = PositionInfo(snapshot.positionMs.toDuration(DurationUnit.MILLISECONDS),
-                        snapshot.durationMs.toDuration(DurationUnit.MILLISECONDS), snapshot.sampledAtMs),
+                    position = PositionInfo(
+                        snapshot.positionMs.toDuration(DurationUnit.MILLISECONDS),
+                        snapshot.durationMs.toDuration(DurationUnit.MILLISECONDS),
+                        snapshot.sampledAtMs
+                    ),
                     shuffleEnabled = snapshot.shuffle,
-                    repeatMode = RepeatMode.fromSettings(snapshot.repeatContext, snapshot.repeatTrack),
+                    repeatMode = RepeatMode.fromSettings(
+                        snapshot.repeatContext,
+                        snapshot.repeatTrack
+                    ),
                 )
             }
             return
@@ -125,13 +134,19 @@ class PlaybackStateHolder @Inject constructor() {
                 old.remoteTarget?.metadataScope() == snapshot.target.metadataScope() && it.uri == snapshot.uri
             } ?: placeholder(snapshot)
             PlaybackState(
-                owner = PlaybackOwner.REMOTE, remoteTarget = snapshot.target, deviceName = snapshot.deviceName,
-                currentAudio = audio, isPlaying = snapshot.playing, isBuffering = snapshot.buffering,
+                owner = PlaybackOwner.REMOTE,
+                remoteTarget = snapshot.target,
+                deviceName = snapshot.deviceName,
+                currentAudio = audio,
+                isPlaying = snapshot.playing,
+                isBuffering = snapshot.buffering,
                 state = if (snapshot.buffering) PlayState.BUFFERING else PlayState.READY,
                 position = cc.tomko.outify.playback.model.PositionInfo(
                     snapshot.positionMs.toDuration(DurationUnit.MILLISECONDS),
-                    snapshot.durationMs.toDuration(DurationUnit.MILLISECONDS), snapshot.sampledAtMs),
-                playbackSpeed = snapshot.speed.toFloat(), volume = snapshot.volume ?: 0,
+                    snapshot.durationMs.toDuration(DurationUnit.MILLISECONDS), snapshot.sampledAtMs
+                ),
+                playbackSpeed = snapshot.speed.toFloat(),
+                volume = snapshot.volume ?: 0,
                 shuffleEnabled = snapshot.shuffle,
                 repeatMode = RepeatMode.fromSettings(snapshot.repeatContext, snapshot.repeatTrack),
             )
@@ -139,10 +154,13 @@ class PlaybackStateHolder @Inject constructor() {
         _position.value = snapshot.positionMs.toDuration(DurationUnit.MILLISECONDS)
     }
 
-    private fun placeholder(snapshot: ConnectPlayback): PlayableAudio? = snapshot.uri.takeIf { it.isNotBlank() }?.let { uri ->
-        PlayableAudio(id = uri.substringAfterLast(':'), uri = uri, name = uri,
-            covers = emptyList(), duration = snapshot.durationMs)
-    }
+    private fun placeholder(snapshot: ConnectPlayback): PlayableAudio? =
+        snapshot.uri.takeIf { it.isNotBlank() }?.let { uri ->
+            PlayableAudio(
+                id = uri.substringAfterLast(':'), uri = uri, name = uri,
+                covers = emptyList(), duration = snapshot.durationMs
+            )
+        }
 
     fun setRemoteAudio(target: ConnectTarget, audio: PlayableAudio) {
         updateState { if (it.owner == PlaybackOwner.REMOTE && it.remoteTarget == target
@@ -161,11 +179,11 @@ class PlaybackStateHolder @Inject constructor() {
     fun needsLocalMetadata(uri: String): Boolean {
         val current = state.value
         return current.owner == PlaybackOwner.LOCAL &&
-            (current.currentAudio?.uri != uri || current.currentAudio.isMetadataPlaceholder())
+                (current.currentAudio?.uri != uri || current.currentAudio.isMetadataPlaceholder())
     }
 
     private fun PlayableAudio?.isMetadataPlaceholder(): Boolean = this == null ||
-        (sourceTrack == null && sourceEpisode == null)
+            (sourceTrack == null && sourceEpisode == null)
 
     fun setQueue(queue: List<PlayableAudio>, startIndex: Int = 0) {
         val currentAudio = queue.getOrNull(startIndex)
@@ -187,13 +205,15 @@ class PlaybackStateHolder @Inject constructor() {
 
     suspend fun pause() {
         mutex.withLock {
-            updateLocal { cur -> cur.copy(
-                isPlaying = false,
-                position = cur.position.copy(
-                    active = computePosition(cur),
-                    lastSync = System.currentTimeMillis()
+            updateLocal { cur ->
+                cur.copy(
+                    isPlaying = false,
+                    position = cur.position.copy(
+                        active = computePosition(cur),
+                        lastSync = System.currentTimeMillis()
+                    )
                 )
-            ) }
+            }
         }
     }
 
@@ -209,20 +229,24 @@ class PlaybackStateHolder @Inject constructor() {
 
     suspend fun seekTo(ms: Duration) {
         mutex.withLock {
-            updateLocal { it.copy(
-                position = it.position.copy(
-                    active = ms,
-                    lastSync = System.currentTimeMillis()
+            updateLocal {
+                it.copy(
+                    position = it.position.copy(
+                        active = ms,
+                        lastSync = System.currentTimeMillis()
+                    )
                 )
-            ) }
+            }
         }
     }
 
     suspend fun setState(state: PlayState) {
         mutex.withLock {
-            updateLocal { it.copy(
-                state = state
-            ) }
+            updateLocal {
+                it.copy(
+                    state = state
+                )
+            }
         }
     }
 
@@ -236,15 +260,17 @@ class PlaybackStateHolder @Inject constructor() {
     suspend fun setPlaying(playing: Boolean) {
         mutex.withLock {
             val effectivePlaying = playing && playbackIntent.canPlay
-            updateLocal { cur -> cur.copy(
-                isPlaying = effectivePlaying,
-                position = if (cur.isPlaying != effectivePlaying) {
-                    cur.position.copy(
-                        active = computePosition(cur),
-                        lastSync = System.currentTimeMillis(),
-                    )
-                } else cur.position,
-            ) }
+            updateLocal { cur ->
+                cur.copy(
+                    isPlaying = effectivePlaying,
+                    position = if (cur.isPlaying != effectivePlaying) {
+                        cur.position.copy(
+                            active = computePosition(cur),
+                            lastSync = System.currentTimeMillis(),
+                        )
+                    } else cur.position,
+                )
+            }
         }
     }
 

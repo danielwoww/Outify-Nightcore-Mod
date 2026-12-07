@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import cc.tomko.outify.data.dao.AlbumArtistDao
@@ -24,10 +25,10 @@ import cc.tomko.outify.data.database.album.AlbumTrackCrossRef
 import cc.tomko.outify.data.database.playlist.PlaylistDiffEntity
 import cc.tomko.outify.data.database.playlist.PlaylistItemEntity
 import cc.tomko.outify.data.database.show.ShowEpisodeCrossRef
+import cc.tomko.outify.data.database.track.CollectionOwnerEntity
 import cc.tomko.outify.data.database.track.LikedEpisodeEntity
 import cc.tomko.outify.data.database.track.LikedShowEntity
 import cc.tomko.outify.data.database.track.LikedTrackEntity
-import cc.tomko.outify.data.database.track.CollectionOwnerEntity
 import cc.tomko.outify.data.database.track.PlaylistTrackEntity
 
 @Database(
@@ -52,9 +53,10 @@ import cc.tomko.outify.data.database.track.PlaylistTrackEntity
         EpisodeEntity::class,
         ShowEpisodeCrossRef::class,
     ],
-    version = 25,
+    version = 26,
     exportSchema = false
 )
+@TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun trackFileDao(): TrackFileDao
@@ -238,7 +240,8 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal val MIGRATION_24_25 = object : Migration(24, 25) {
             override fun migrate(database: SupportSQLiteDatabase) {
-                database.execSQL("""
+                database.execSQL(
+                    """
                     CREATE TABLE IF NOT EXISTS collection_owner (
                         slot INTEGER NOT NULL PRIMARY KEY,
                         accountId TEXT NOT NULL,
@@ -246,7 +249,14 @@ abstract class AppDatabase : RoomDatabase() {
                         generation INTEGER NOT NULL,
                         active INTEGER NOT NULL
                     )
-                """.trimIndent())
+                """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE playlists ADD COLUMN capabilitiesJson TEXT")
             }
         }
 
@@ -274,6 +284,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_22_23,
                         MIGRATION_23_24,
                         MIGRATION_24_25,
+                        MIGRATION_25_26,
                     )
                     .addCallback(COLLECTION_SESSION_CALLBACK)
                     .build()

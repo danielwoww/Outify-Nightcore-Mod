@@ -62,7 +62,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import cc.tomko.outify.fabBottomPadding
 import cc.tomko.outify.R
 import cc.tomko.outify.ScreenBottomPadding
 import cc.tomko.outify.core.model.Artist
@@ -70,6 +69,7 @@ import cc.tomko.outify.core.model.Profile
 import cc.tomko.outify.core.model.Track
 import cc.tomko.outify.core.model.toPlayableAudio
 import cc.tomko.outify.core.model.toSpotifyUri
+import cc.tomko.outify.fabBottomPadding
 import cc.tomko.outify.ui.GlobalPopupController
 import cc.tomko.outify.ui.PopupSpec
 import cc.tomko.outify.ui.components.ArtworkBackground
@@ -357,25 +357,31 @@ fun SharedTransitionScope.PlaylistScreen(
                     },
                     actionButtonContent = {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledIconButton(onClick = {
-                                GlobalPopupController.show(
-                                    PopupSpec.ModifyPlaylist(
-                                        playlistId = playlist.id,
-                                        name = playlist.attributes.name,
-                                        description = playlist.attributes.description,
-                                        collaborative = playlist.attributes.isCollaborative,
+                            if(playlist.capabilities.canEditMetadata) {
+                                FilledIconButton(onClick = {
+                                    GlobalPopupController.show(
+                                        PopupSpec.ModifyPlaylist(
+                                            playlistId = playlist.id,
+                                            name = playlist.attributes.name,
+                                            description = playlist.attributes.description,
+                                            collaborative = playlist.attributes.isCollaborative,
+                                            canEditMetadata = playlist.capabilities.canEditMetadata,
+                                            canModifyPermissions = playlist.capabilities.canAdministratePermissions,
+                                        )
                                     )
-                                )
-                            }) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = stringResource(R.string.playlist_edit)
-                                )
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = stringResource(R.string.playlist_edit)
+                                    )
+                                }
                             }
                             FilledIconButton(onClick = { viewModel.toggleSave() }) {
                                 Icon(
                                     imageVector = if (isSaved) Icons.Rounded.Favorite else Icons.Filled.FavoriteBorder,
-                                    contentDescription = if (isSaved) stringResource(R.string.cd_unfavorite) else stringResource(R.string.cd_favorite)
+                                    contentDescription = if (isSaved) stringResource(R.string.cd_unfavorite) else stringResource(
+                                        R.string.cd_favorite
+                                    )
                                 )
                             }
                             FilledIconButton(onClick = {
@@ -413,7 +419,10 @@ fun SharedTransitionScope.PlaylistScreen(
                             shape = CircleShape,
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier
-                                .padding(end = 16.dp, bottom = fabBottomPadding(currentTrack != null))
+                                .padding(
+                                    end = 16.dp,
+                                    bottom = fabBottomPadding(currentTrack != null)
+                                )
                                 .size(40.dp)
                         ) {
                             Icon(

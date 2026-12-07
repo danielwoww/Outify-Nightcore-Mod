@@ -10,12 +10,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import cc.tomko.outify.BuildConfig
 import cc.tomko.outify.core.model.PlaylistFolder
 import cc.tomko.outify.data.setting.GestureAction
 import cc.tomko.outify.data.setting.GestureSetting
 import cc.tomko.outify.data.setting.GestureTrigger
 import cc.tomko.outify.data.setting.Side
+import cc.tomko.outify.lyrics.LyricsSource
 import cc.tomko.outify.playback.model.Bitrate
 import cc.tomko.outify.playback.model.RepeatMode
 import cc.tomko.outify.ui.model.search.SearchHistoryItem
@@ -23,7 +23,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -73,6 +72,7 @@ class SettingsRepository @Inject constructor(
             val SHOW_LYRICS_ALWAYS = booleanPreferencesKey("always_show_lyrics")
             val ROMANIZE_LYRICS = booleanPreferencesKey("romanize_lyrics")
             val FALLBACK_ENABLED = booleanPreferencesKey("lyrics_fallback_enabled")
+            val SOURCE = stringPreferencesKey("lyrics_source")
         }
 
         object Interface {
@@ -96,7 +96,8 @@ class SettingsRepository @Inject constructor(
             val SHOW_NAVBAR_HISTORY = booleanPreferencesKey("show_navbar_history")
             val NAVBAR_HISTORY_ON_END = booleanPreferencesKey("navbar_history_on_end")
             val NAVBAR_SHOW_SELECTED_LABEL = booleanPreferencesKey("navbar_show_selected_label")
-            val SHOW_SYSTEM_NAVIGATION_PADDING = booleanPreferencesKey("show_system_navigation_padding")
+            val SHOW_SYSTEM_NAVIGATION_PADDING =
+                booleanPreferencesKey("show_system_navigation_padding")
         }
 
         object Queue {
@@ -165,7 +166,8 @@ class SettingsRepository @Inject constructor(
             showNavbarHistory = prefs[Keys.Interface.SHOW_NAVBAR_HISTORY] ?: true,
             navbarHistoryOnEnd = prefs[Keys.Interface.NAVBAR_HISTORY_ON_END] ?: true,
             navbarShowLabel = prefs[Keys.Interface.NAVBAR_SHOW_SELECTED_LABEL] ?: true,
-            showSystemNavigationPadding = prefs[Keys.Interface.SHOW_SYSTEM_NAVIGATION_PADDING] ?: true,
+            showSystemNavigationPadding = prefs[Keys.Interface.SHOW_SYSTEM_NAVIGATION_PADDING]
+                ?: true,
         )
     }
 
@@ -293,6 +295,13 @@ class SettingsRepository @Inject constructor(
 
     val lyricsFallbackEnabled: Flow<Boolean> = dataStore.data.map {
         it[Keys.Lyrics.FALLBACK_ENABLED] ?: false
+    }
+
+    /** Null means automatic: pick the best source that has lyrics for the current track. */
+    val preferredLyricsSource: Flow<LyricsSource?> = dataStore.data.map { prefs ->
+        prefs[Keys.Lyrics.SOURCE]?.let { name ->
+            LyricsSource.entries.firstOrNull { it.name == name }
+        }
     }
 
     val lastTrackUri = dataStore.data.map { it[Keys.Playback.LAST_TRACK_URI] }
@@ -459,6 +468,10 @@ class SettingsRepository @Inject constructor(
         dataStore.edit { it[Keys.Lyrics.FALLBACK_ENABLED] = enabled }
     }
 
+    suspend fun setPreferredLyricsSource(source: LyricsSource) {
+        dataStore.edit { it[Keys.Lyrics.SOURCE] = source.name }
+    }
+
     suspend fun removeUserProfile() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.USER_ID)
@@ -525,8 +538,9 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    val searchHistory: Flow<List<SearchHistoryItem>> = dataStore.data.map { prefs -> decodeSearchHistory(prefs[Keys.Search.SEARCH_HISTORY]) }
-        .distinctUntilChanged()
+    val searchHistory: Flow<List<SearchHistoryItem>> =
+        dataStore.data.map { prefs -> decodeSearchHistory(prefs[Keys.Search.SEARCH_HISTORY]) }
+            .distinctUntilChanged()
 
     suspend fun addSearchHistoryItems(items: List<SearchHistoryItem>) {
         dataStore.edit { prefs ->
