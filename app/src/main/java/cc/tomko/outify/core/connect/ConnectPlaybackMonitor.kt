@@ -43,6 +43,7 @@ class ConnectPlaybackMonitor @Inject constructor(
     private var started = false
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val commandMutex = Mutex()
+    private val failureGrace = SnapshotFailureGrace()
 
     fun start(ready: StateFlow<Boolean>) {
         if (started) return
@@ -64,13 +65,19 @@ class ConnectPlaybackMonitor @Inject constructor(
                             ) {
                                 clear()
                             } else {
+                                failureGrace.reset()
                                 holder.applyConnectPlayback(next)
                                 _snapshot.value = next
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
-                            clear()
+                        } catch (error: Exception) {
+                            // A Dealer reconnect briefly empties the native roster; keep playing locally.
+                            if (failureGrace.keep(_snapshot.value)) {
+                                android.util.Log.d("ConnectPlayback", "Keeping local snapshot through a failed read: ${error.message}")
+                            } else {
+                                clear()
+                            }
                         }
                         delay(500)
                     }
@@ -100,6 +107,7 @@ class ConnectPlaybackMonitor @Inject constructor(
     }
 
     fun clear() {
+        failureGrace.reset()
         epoch.incrementAndGet()
         _snapshot.value = null
         _error.value = null

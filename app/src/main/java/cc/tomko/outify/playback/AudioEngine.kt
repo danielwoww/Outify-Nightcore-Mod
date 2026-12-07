@@ -17,6 +17,12 @@ private const val TAG = "AudioEngine"
 private const val MIN_SPEED = 0.25f
 private const val MAX_SPEED = 4f
 
+/**
+ * Longest the PCM thread waits per frame for muted output to reopen before dropping it.
+ * A frame is under 50 ms of audio, so a muted player advances at well below real time.
+ */
+private const val MUTED_PCM_WAIT_MS = 200L
+
 /** How often the hang monitor looks at the in-flight write. */
 private const val HANG_CHECK_INTERVAL_MS = 1_000L
 
@@ -41,6 +47,11 @@ class AudioEngine(
 
     @Volatile
     private var outputPaused = false
+
+    private fun outputOpen(): Boolean =
+        !outputPaused && stateHolder.localPlaybackAllowed && stateHolder.playbackIntent.canPlay
+
+    private val outputGate = OutputGate(::outputOpen)
 
     private val pcmBuffer = ByteBuffer.allocateDirect(4 * 8192)
 
@@ -273,6 +284,7 @@ class AudioEngine(
         // Start the track on the next PCM frame, never from a stale status alone.
         if (stateHolder.localPlaybackAllowed && stateHolder.playbackIntent.canPlay) outputPaused =
             false
+        outputGate.signal()
     }
 
     private fun resetResampler() {
@@ -308,8 +320,11 @@ class AudioEngine(
      * Called from rust trampoline when the PCMBuffer is filled with PCM.
      */
     fun onPcmReady(size: Int, sampleRate: Int, channels: Int) {
+        // Hold instead of dropping while muted (see OutputGate); never wait under writeLock,
+        // which pause() needs.
+        if (!outputGate.await(MUTED_PCM_WAIT_MS)) return
         writeLock.withLock {
-            if (outputPaused || !stateHolder.localPlaybackAllowed || !stateHolder.playbackIntent.canPlay) return
+            if (!outputOpen()) return
             pcmBuffer.order(ByteOrder.nativeOrder())
 
             if (!ensureAudioTrack(sampleRate, channels, PcmFormat.S16)) {
