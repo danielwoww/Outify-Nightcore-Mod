@@ -37,12 +37,14 @@ Everything else from Outify is included and kept up to date: search, playlists, 
 ## Install
 
 1. Download the APK from the [latest release](https://github.com/danielwoww/Outify-Nightcore-Mod/releases/latest). `arm64-v8a` fits most phones; `universal` works everywhere.
-2. If you have the official Outify app installed, uninstall it first. This fork is signed with its own key, so it can't update Outify in place.
+2. Install it. It shows up as **Outify Nightcore**, next to the official Outify app and the [Karaoke Mod](https://github.com/danielwoww/Outify-Karaoke-Mod) if you have those.
 3. Log in with your Spotify account.
+
+**Coming from 2.1.0-nightcore.2 or older?** Those versions used the same app ID as Outify, so newer ones install as a separate app instead of updating them. Export a backup in the old app's settings, import it in the new one, log in again, then uninstall the old app.
 
 Requires **Spotify Premium**.
 
-Speed applies to music playing on your phone. When another device (PC, speaker) is playing, Outify acts as a remote for it. Pick Outify under *Playback devices* to play on your phone.
+Speed applies to music playing on your phone. When another device (PC, speaker) is playing, Outify acts as a remote for it. Pick Outify Nightcore under *Playback devices* to play on your phone.
 
 ## Screenshots
 
@@ -52,6 +54,10 @@ Speed applies to music playing on your phone. When another device (PC, speaker) 
   <img src="docs/images/artist.png" alt="Artist view" width="200" hspace="10"/>
   <img src="docs/images/liked.png" alt="Liked songs" width="200" hspace="10"/>
 </p>
+
+## Also by me
+
+- [Outify Karaoke Mod](https://github.com/danielwoww/Outify-Karaoke-Mod): Outify with live karaoke. It takes out the vocals while a song plays, on your phone.
 
 ## Building
 

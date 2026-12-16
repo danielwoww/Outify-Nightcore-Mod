@@ -37,7 +37,8 @@ extensions.configure<ApplicationExtension>("android") {
     }
 
     defaultConfig {
-        applicationId = "cc.tomko.outify"
+        // Its own ID, so it installs next to Outify. The namespace stays: the Rust library looks classes up by it.
+        applicationId = "io.github.danielwoww.outify.nightcore"
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

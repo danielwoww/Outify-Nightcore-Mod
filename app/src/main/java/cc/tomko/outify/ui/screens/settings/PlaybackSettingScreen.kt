@@ -293,10 +293,10 @@ fun PlaybackSettingScreen(
                 entry {
                     DebouncedTextEntry(
                         title = stringResource(R.string.settings_connect_name),
-                        placeholder = "Outify",
+                        placeholder = "Outify Nightcore",
                         icon = Icons.Default.Smartphone,
                         saved = settings.deviceName,
-                        normalize = { it.ifBlank { "Outify" } },
+                        normalize = { it.ifBlank { "Outify Nightcore" } },
                         onCommit = { viewModel.setDeviceName(it) }
                     )
                 }

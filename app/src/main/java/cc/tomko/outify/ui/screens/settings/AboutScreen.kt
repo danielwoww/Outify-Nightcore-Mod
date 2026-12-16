@@ -208,14 +208,14 @@ private fun Hero(modifier: Modifier = Modifier) {
         ) {
             Icon(
                 imageVector = MyIcons.Logo,
-                contentDescription = "Outify",
+                contentDescription = "Outify Nightcore",
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(52.dp)
             )
         }
 
         Text(
-            text = "Outify",
+            text = "Outify Nightcore",
             style = MaterialTheme.typography.displaySmallEmphasized,
             color = MaterialTheme.colorScheme.onSurface
         )

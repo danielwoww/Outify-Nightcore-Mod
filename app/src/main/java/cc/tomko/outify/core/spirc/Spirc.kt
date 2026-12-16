@@ -61,7 +61,7 @@ object Spirc {
 
     /**
      * Initializes the SpircRuntime
-     * @param deviceName The device name shown in Spotify Connect (default "Outify")
+     * @param deviceName The device name shown in Spotify Connect (default "Outify Nightcore")
      */
     @JvmStatic
     external fun initializeSpirc(
@@ -70,7 +70,7 @@ object Spirc {
         normalisation: Boolean,
         bitrateSpeed: Int = Bitrate.KBPS320.getSpeed(),
         crossfadeMillis: Int = 5_000,
-        deviceName: String = "Outify"
+        deviceName: String = "Outify Nightcore"
     ): Boolean
 
     /**
@@ -92,7 +92,7 @@ object Spirc {
         normalisation: Boolean,
         bitrateSpeed: Int = Bitrate.KBPS320.getSpeed(),
         crossfadeMillis: Int = 5_000,
-        deviceName: String = "Outify",
+        deviceName: String = "Outify Nightcore",
         autoTransfer: Boolean = true,
     ): Boolean
 

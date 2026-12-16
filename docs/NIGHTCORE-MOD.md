@@ -21,9 +21,13 @@ Get the latest APK from the
 `SHA256SUMS.txt` lists the checksums of the APKs.
 
 **Installing:** release APKs are signed with this fork's own key (certificate SHA-256
-`820b607080e4c077580b34505cc9ad6b9a28890b3b15d75a2655e5d7a70006e7`). Android won't let them
-update the official Outify app or a self-built debug version, so uninstall that first. You
-will have to log in again.
+`820b607080e4c077580b34505cc9ad6b9a28890b3b15d75a2655e5d7a70006e7`). The app
+has its own ID, `io.github.danielwoww.outify.nightcore`, so it installs next to the official
+Outify app. Android won't let a release APK update a self-built debug version, so uninstall
+that first.
+
+Releases up to `v2.1.0-nightcore.2` used Outify's ID, `cc.tomko.outify`. Newer versions
+install as a separate app instead of updating those, and you will have to log in again.
 
 Like Outify, this mod requires **Spotify Premium**.
 
@@ -38,7 +42,7 @@ Like Outify, this mod requires **Spotify Premium**.
   play / next / previous / seek are never silently dropped because librespot still thinks
   another device is active. While another device (PC, speaker) is actually playing, Outify
   controls that device instead (upstream's Connect remote control, since 2.1.0). Nightcore
-  speed only applies to audio played on this phone, so pick Outify under *Playback devices*
+  speed only applies to audio played on this phone, so pick Outify Nightcore under *Playback devices*
   to play here. The speed slider always shows this phone's speed.
 - **Playback stability fixes:** no more random stops, no ANR kill while waiting for
   playback, and no dropouts at high speeds. See below.
@@ -122,6 +126,37 @@ service was created while audio was already playing (e.g. playback transferred f
 device, or the service recreated), the player received `AUDIOFOCUS_LOSS` and paused. The
 service no longer requests focus, and `Player` handles it alone.
 
+### Poor connectivity mode
+
+Under **Settings > Playback**, poor connectivity mode is on by default. It increases
+the current track's read-ahead target from 5 to 30 seconds of source audio. At 1.4x,
+30 seconds covers about 21 seconds of listening if the buffer is full. Skipping can
+use more data. Restart the app after changing this setting because librespot reads
+its fetch parameters once per process.
+
+When the streaming session drops, Outify keeps the current local decoder alive while
+it delivers audio, for up to 30 seconds (5 seconds with the mode off). Once Android validates
+the network, Outify reconnects without waiting out that timer. A pause, loss
+of local ownership, or a 1.5 second stall also ends the grace period. If the decoder is still delivering audio when the network returns, Outify
+keeps that decoder running and attaches the new Connect session to its live
+position. Reconnection still respects pause intent and Connect transfer settings.
+For playback inherited from Spotify without a saved context, recovery uses the
+current track and known upcoming queue. If the decoder stalls, a fresh load uses
+the latest reported position. If native recovery fails, the mode allows one more
+retry after Android validates the network. Starting another track or launching the app offline still requires
+a connection to Spotify.
+
+For a debug build, read the private trace with
+`adb shell run-as io.github.danielwoww.outify.nightcore tail -n 80 cache/playback.log`. Look for
+`Internet validated=false`, `Playing buffered audio`, and the Connect state changes.
+On a short outage with local audio playing, expect `Rebuilding with live decoder=true`
+in the trace and `Reattached Connect to the running decoder` in logcat. Check that
+a pause during a dropout stays paused after reconnection.
+
+Keeping the decoder through a reconnect needs a librespot change too
+(`playback/src/player.rs`, `connect/src/spirc.rs`). It is on the submodule's branch,
+`nightcore/live-decoder-reconnect`, on top of the autoplay fix below.
+
 ### Fix: one Connect device ID
 Every session rebuild used to create a new random Connect device ID, so Spotify's device
 list filled up with stale "Outify" entries. `rust/librespot-ffi/src/session.rs` now creates
@@ -151,9 +186,8 @@ had already left, so once the first batch (about 50 songs) was used up playback 
 jumped back to the first autoplay song, paused. librespot now adds it to the autoplay list
 (`connect/src/state/context.rs`, `connect/src/context_resolver.rs`). This is a librespot
 change, so the `rust/deps/librespot` submodule points at
-[danielwoww/librespot](https://github.com/danielwoww/librespot)
-(branch `fix/autoplay-append-to-autoplay-context`) until
-[iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4) is merged.
+[danielwoww/librespot](https://github.com/danielwoww/librespot). The fix is proposed
+upstream as [iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4).
 
 ### What's upstream
 The default-device activation and the ANR fix were contributed back and merged as
@@ -298,12 +332,12 @@ source: this fork changes `rust/librespot-ffi` (Connect device ID, takeover from
 device), so the library in upstream's official APK lacks those fixes. The
 `rust/deps/librespot` submodule points at
 [danielwoww/librespot](https://github.com/danielwoww/librespot): upstream's librespot plus the
-autoplay fix ([iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4)).
+autoplay fix ([iTomKo/librespot#4](https://github.com/iTomKo/librespot/pull/4)) and the
+live decoder reconnect (branch `nightcore/live-decoder-reconnect`).
 
 When upstream moves its librespot pointer, a merge conflicts on `rust/deps/librespot`. Rebase
 the fix branch in `danielwoww/librespot` onto upstream's new librespot commit, push it, and
-commit the rebased commit. Once #4 is merged upstream, point `.gitmodules` back at
-`https://github.com/iTomKo/librespot` and take upstream's pointer. If the librespot commit
+commit the rebased commit. Once #4 is merged upstream, only the reconnect commit is left to rebase. If the librespot commit
 upstream points at isn't public yet (this happened with 2.1.0), the library can't be rebuilt
 until it is.
 
