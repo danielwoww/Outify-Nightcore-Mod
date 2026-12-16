@@ -66,8 +66,8 @@ import cc.tomko.outify.ui.viewmodel.AboutViewModel
 import cc.tomko.outify.ui.viewmodel.UpdateState
 
 private const val DEVELOPER = "TomKo"
-private const val GITHUB_URL = "https://github.com/iTomKo/Outify"
-private const val GITHUB_DISPLAY = "github.com/iTomKo/Outify"
+private const val GITHUB_URL = "https://github.com/danielwoww/Outify-Nightcore-Mod"
+private const val GITHUB_DISPLAY = "github.com/danielwoww/Outify-Nightcore-Mod"
 
 private sealed interface AboutItem {
     data class Info(val label: String, val value: String) : AboutItem

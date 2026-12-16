@@ -315,6 +315,8 @@ ever misused, rotate the secret in the Spotify developer dashboard and rebuild.
 
 ### 7. Publishing a release
 Tags follow `v<upstream version>-nightcore.<n>`, e.g. `v2.1.0-nightcore.1`.
+Set `modVersion` in `app/build.gradle.kts` to the same `<n>` before building: the app's update
+check compares it with the latest release's tag.
 ```bash
 git tag -a v2.0.0-nightcore.2 -m "..." && git push origin v2.0.0-nightcore.2
 gh release create v2.0.0-nightcore.2 --title "..." --notes-file notes.md <apks> SHA256SUMS.txt

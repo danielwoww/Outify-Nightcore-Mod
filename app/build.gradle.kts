@@ -28,6 +28,9 @@ val majorVersion = 2
 val minorVersion = 1
 val patchVersion = 0
 
+/** This mod's own number, the <n> in the release tag v2.1.0-nightcore.<n>. The update check compares it. */
+val modVersion = 4
+
 extensions.configure<ApplicationExtension>("android") {
     compileSdk = 37
     namespace = "cc.tomko.outify"
@@ -42,8 +45,8 @@ extensions.configure<ApplicationExtension>("android") {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = majorVersion * 10_000 + minorVersion * 100 + patchVersion
-        versionName = "$majorVersion.$minorVersion.$patchVersion"
+        versionCode = (majorVersion * 10_000 + minorVersion * 100 + patchVersion) * 100 + modVersion
+        versionName = "$majorVersion.$minorVersion.$patchVersion-nightcore.$modVersion"
 
         buildConfigField(
             "String",
