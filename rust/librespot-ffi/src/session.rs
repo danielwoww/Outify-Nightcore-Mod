@@ -185,8 +185,10 @@ fn start_shutdown_listener(session: &Session) {
             return;
         }
 
-        notify_callback("onShutdown");
-
+        crate::spirc::play_through_dropout(&instance_id).await;
+        if !is_current_session_instance(&instance_id) {
+            return;
+        }
         if let Err(e) = crate::spirc::request_restart("session lost").await {
             error!("rebuild after session loss gave up: {e}");
         }
@@ -200,6 +202,13 @@ pub async fn rebuild_all(reason: &str) -> Result<(), String> {
     // Teardown emits Stopped; preserve whether this was an interruption, while
     // the independent pause intent can still veto restoration during the rebuild.
     let was_playing = crate::spirc::is_playing();
+    let mut retained = if reason == "session lost" {
+        let player = crate::spirc::retain_player();
+        notify_callback("onShutdown");
+        player
+    } else {
+        None
+    };
 
     crate::spirc::set_state(crate::spirc::SpircState::Rebuilding);
     notify_callback("onRestarting");
@@ -215,7 +224,7 @@ pub async fn rebuild_all(reason: &str) -> Result<(), String> {
         if let Err(e) = initialize_session().await {
             warn!("session init attempt {attempt} failed: {e}");
             last_error = e.to_string();
-        } else if let Err(e) = crate::spirc::start_runtime().await {
+        } else if let Err(e) = crate::spirc::start_with_player(retained.as_ref()).await {
             warn!("spirc init attempt {attempt} failed: {e}");
             last_error = e.to_string();
             // A half-built session is of no use to the next attempt, and its
@@ -224,7 +233,10 @@ pub async fn rebuild_all(reason: &str) -> Result<(), String> {
         } else {
             // Restore the Connect session before announcing readiness, so that
             // Kotlin accepts commands only once they can actually take effect.
-            crate::spirc::reestablish_after_restart(was_playing).await;
+            let restored = crate::spirc::reestablish_after_restart(was_playing).await;
+            if !restored && let Some(old) = retained.take() {
+                old.stop();
+            }
             crate::spirc::set_state(crate::spirc::SpircState::Ready);
             notify_callback("onRestarted");
 
@@ -238,6 +250,9 @@ pub async fn rebuild_all(reason: &str) -> Result<(), String> {
         }
     }
 
+    if let Some(old) = retained.take() {
+        old.stop();
+    }
     crate::spirc::set_state(crate::spirc::SpircState::Failed);
     error!("rebuild failed after {MAX_REBUILD_ATTEMPTS} attempts: {last_error}");
     notify_callback_with_arg("onFailed", &last_error);

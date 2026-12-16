@@ -2,8 +2,10 @@ package cc.tomko.outify.core.connect
 
 import cc.tomko.outify.core.SpClient
 import cc.tomko.outify.core.model.toPlayableAudio
+import cc.tomko.outify.core.spirc.Spirc
 import cc.tomko.outify.data.metadata.Metadata
 import cc.tomko.outify.data.repository.CollectionSessionState
+import cc.tomko.outify.debug.PlaybackTrace
 import cc.tomko.outify.playback.PlaybackStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +46,15 @@ class ConnectPlaybackMonitor @Inject constructor(
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val commandMutex = Mutex()
     private val failureGrace = SnapshotFailureGrace()
+    @Volatile private var retainingDecoder = false
+
+    /** Discard stale routing targets immediately, but keep the live local output
+     * through the lease change until the replacement publishes its first snapshot. */
+    fun beginRebuild() {
+        retainingDecoder = holder.localPlaybackAllowed && Spirc.drainingLocalAudio()
+        if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("Rebuilding with live decoder=$retainingDecoder")
+        clearRouting()
+    }
 
     fun start(ready: StateFlow<Boolean>) {
         if (started) return
@@ -51,31 +62,53 @@ class ConnectPlaybackMonitor @Inject constructor(
         scope.launch {
             combine(ready, sessions.current) { usable, lease -> usable to lease }
                 .collectLatest { (usable, lease) ->
-                    clear()
+                    clearRouting()
                     if (!usable || lease == null) return@collectLatest
-                    while (isActive) {
+                    var draining = false
+                    while (isActive && ready.value && sessions.current.value == lease) {
+                        val readEpoch = epoch.get()
                         try {
-                            val readEpoch = epoch.get()
                             val next = withContext(Dispatchers.IO) {
                                 json.decodeFromString<ConnectPlayback>(requireNotNull(client.getConnectPlayback()))
                             }
                             currentCoroutineContext().ensureActive()
-                            if (!ready.value || readEpoch != epoch.get() || sessions.current.value != lease
-                                || next.target.session != lease.session
-                            ) {
+                            if (!ready.value || readEpoch != epoch.get() || sessions.current.value != lease) {
+                                // A late read from the previous lease cannot mute its replacement.
+                                continue
+                            }
+                            if (next.target.session != lease.session) {
                                 clear()
+                            } else if (failureGrace.keepOnRead(
+                                    _snapshot.value, next, holder.localPlaybackAllowed, retainingDecoder
+                                )) {
+                                if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("Keeping local playback through empty Connect roster")
                             } else {
-                                failureGrace.reset()
+                                if (cc.tomko.outify.BuildConfig.DEBUG && holder.localPlaybackAllowed && !next.isLocal) {
+                                    PlaybackTrace.log("Lost local Connect ownership: remote=${next.isRemote} runtime=${next.target.runtime}")
+                                }
+                                draining = false
+                                retainingDecoder = false
                                 holder.applyConnectPlayback(next)
                                 _snapshot.value = next
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
+                            if (!ready.value || readEpoch != epoch.get() || sessions.current.value != lease) continue
                             // A Dealer reconnect briefly empties the native roster; keep playing locally.
-                            if (failureGrace.keep(_snapshot.value)) {
+                            if (holder.localPlaybackAllowed && Spirc.drainingLocalAudio()) {
+                                // The native grace period is bounded by packet flow and user intent.
+                                // Never synthesize ownership or ignore a positive remote snapshot.
+                                if (cc.tomko.outify.BuildConfig.DEBUG && !draining) {
+                                    PlaybackTrace.log("Playing buffered audio during Connect outage")
+                                }
+                                draining = true
+                            } else if (holder.localPlaybackAllowed && failureGrace.keep(_snapshot.value, retainingDecoder)) {
                                 android.util.Log.d("ConnectPlayback", "Keeping local snapshot through a failed read: ${error.message}")
                             } else {
+                                if (cc.tomko.outify.BuildConfig.DEBUG && holder.localPlaybackAllowed) {
+                                    PlaybackTrace.log("Clearing local playback after failed Connect reads: ${error.javaClass.simpleName}")
+                                }
                                 clear()
                             }
                         }
@@ -107,11 +140,16 @@ class ConnectPlaybackMonitor @Inject constructor(
     }
 
     fun clear() {
+        retainingDecoder = false
+        clearRouting()
+    }
+
+    private fun clearRouting() {
         failureGrace.reset()
         epoch.incrementAndGet()
         _snapshot.value = null
         _error.value = null
-        holder.connectUnavailable()
+        if (!retainingDecoder || !holder.localPlaybackAllowed) holder.connectUnavailable()
     }
 
     fun capture(action: String, value: Long? = null): ConnectCommand? =

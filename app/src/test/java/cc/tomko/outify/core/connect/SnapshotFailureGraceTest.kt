@@ -55,4 +55,49 @@ class SnapshotFailureGraceTest {
         now += 4_999
         assertTrue(grace.keep(snapshot("local")))
     }
+
+    @Test
+    fun emptyRosterSharesTheFailedReadDeadline() {
+        val local = snapshot("local")
+        assertTrue(grace.keepOnRead(local, snapshot(""), true))
+        now += 4_999
+        assertTrue(grace.keep(local))
+        now++
+        assertFalse(grace.keepOnRead(local, snapshot(""), true))
+    }
+
+    @Test
+    fun clearOwnershipChangesTakeEffectImmediately() {
+        val local = snapshot("local")
+        val empty = snapshot("")
+        assertFalse(grace.keepOnRead(local, snapshot("speaker"), true))
+        assertFalse(grace.keepOnRead(local, empty, false))
+        assertFalse(grace.keepOnRead(local, empty.copy(target = empty.target.copy(runtime = 2)), true))
+        assertFalse(grace.keepOnRead(snapshot("speaker"), empty, true))
+        assertFalse(grace.keepOnRead(null, empty, true))
+    }
+
+    @Test
+    fun pendingActivationSurvivesOnlyBrieflyAndYieldsToRemote() {
+        val empty = snapshot("")
+        assertFalse(grace.keepOnRead(empty, empty, false))
+        assertTrue(grace.keepOnRead(empty, empty, true))
+        now += 5_000
+        assertFalse(grace.keepOnRead(empty, empty, true))
+        assertFalse(grace.keepOnRead(empty, snapshot("speaker"), true))
+        assertFalse(grace.keepOnRead(empty, empty, false))
+    }
+
+    @Test
+    fun liveDecoderSurvivesFirstEmptyPollButYieldsToConfirmedRemote() {
+        val empty = snapshot("")
+        assertFalse(grace.keepOnRead(null, empty, true))
+        assertTrue(grace.keepOnRead(null, empty, true, retainingDecoder = true))
+        now += 4_999
+        assertTrue(grace.keep(null, retainingDecoder = true))
+        now++
+        assertFalse(grace.keepOnRead(null, empty, true, retainingDecoder = true))
+        assertFalse(grace.keepOnRead(null, snapshot("speaker"), true, retainingDecoder = true))
+        assertFalse(grace.keepOnRead(null, empty, false, retainingDecoder = true))
+    }
 }

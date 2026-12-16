@@ -3,7 +3,6 @@ package cc.tomko.outify.services
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -23,15 +22,16 @@ import cc.tomko.outify.core.model.CoverSize
 import cc.tomko.outify.core.model.Track
 import cc.tomko.outify.core.model.getCover
 import cc.tomko.outify.core.spirc.SpircController
+import cc.tomko.outify.core.spirc.SpircState
+import cc.tomko.outify.debug.PlaybackTrace
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.qualifiers.ApplicationContext
 import jakarta.inject.Inject
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+
+internal fun shouldRestartForResumption(isForPlayback: Boolean, state: SpircState): Boolean =
+    isForPlayback && (state == SpircState.Failed || state == SpircState.Stopped)
 
 @UnstableApi
 class MediaLibrarySessionCallback @Inject constructor(
@@ -39,8 +39,6 @@ class MediaLibrarySessionCallback @Inject constructor(
     private val spClient: SpClient,
     private val spircController: SpircController,
 ) : MediaLibraryService.MediaLibrarySession.Callback {
-
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     lateinit var service: PlaybackService
     var toggleLike: () -> Unit = {}
@@ -72,7 +70,7 @@ class MediaLibrarySessionCallback @Inject constructor(
         playerCommand: Int
     ): Int {
         if (cc.tomko.outify.BuildConfig.DEBUG) {
-            Log.i("OutifyPause", "player command $playerCommand from ${controller.packageName} (uid ${controller.uid}, trusted=${controller.isTrusted})")
+            PlaybackTrace.log("player command $playerCommand from ${controller.packageName} (uid ${controller.uid}, trusted=${controller.isTrusted})")
         }
         return super.onPlayerCommandRequest(session, controller, playerCommand)
     }
@@ -83,7 +81,7 @@ class MediaLibrarySessionCallback @Inject constructor(
         intent: Intent
     ): Boolean {
         if (cc.tomko.outify.BuildConfig.DEBUG) {
-            Log.i("OutifyPause", "media button from ${controllerInfo.packageName}: ${intent.extras?.get(Intent.EXTRA_KEY_EVENT)}")
+            PlaybackTrace.log("media button from ${controllerInfo.packageName}: ${intent.extras?.get(Intent.EXTRA_KEY_EVENT)}")
         }
         return super.onMediaButtonEvent(session, controllerInfo, intent)
     }
@@ -93,11 +91,14 @@ class MediaLibrarySessionCallback @Inject constructor(
         controller: MediaSession.ControllerInfo,
         isForPlayback: Boolean
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        // System UI also queries recent media without asking to play anything.
+        // Restarting clears Connect ownership and immediately mutes the local player.
+        val state = spircController.state.value
         if (cc.tomko.outify.BuildConfig.DEBUG) {
-            Log.i("OutifyPause", "playback resumption from ${controller.packageName}, forPlayback=$isForPlayback: restarting spirc")
+            PlaybackTrace.log("playback resumption from ${controller.packageName}, forPlayback=$isForPlayback state=$state")
         }
-        scope.launch {
-            spircController.restart()
+        if (shouldRestartForResumption(isForPlayback, state)) {
+            spircController.restart("playback resumption")
         }
         return super.onPlaybackResumption(mediaSession, controller, isForPlayback)
     }

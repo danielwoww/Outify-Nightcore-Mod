@@ -1,5 +1,8 @@
 package cc.tomko.outify.core.spirc
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import cc.tomko.outify.core.Session
 import cc.tomko.outify.core.SessionCallback
@@ -7,17 +10,24 @@ import cc.tomko.outify.core.jam.JamClient
 import cc.tomko.outify.core.jam.JamException
 import cc.tomko.outify.data.repository.CollectionSyncCoordinator
 import cc.tomko.outify.data.repository.SettingsRepository
+import cc.tomko.outify.debug.PlaybackTrace
 import cc.tomko.outify.playback.PlaybackStateHolder
 import cc.tomko.outify.playback.model.getSpeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -59,11 +69,15 @@ class SpircController @Inject constructor(
 
     fun start() {
         if (transferPreferencesJob == null) {
+            watchConnectivity()
             transferPreferencesJob = spirc.scope.launch {
                 settingsRepository.playbackSettings
-                    .map { it.autoTransfer to it.smartTransfer }
+                    .map { Triple(it.autoTransfer, it.smartTransfer, it.poorConnectivity) }
                     .distinctUntilChanged()
-                    .collect { (auto, smart) -> Spirc.setTransferPreferences(auto, smart) }
+                    .collect { (auto, smart, poor) ->
+                        Spirc.setTransferPreferences(auto, smart)
+                        Spirc.setPoorConnectivity(poor)
+                    }
             }
         }
         try {
@@ -157,8 +171,50 @@ class SpircController @Inject constructor(
         return settled == SpircState.Ready
     }
 
+    private fun watchConnectivity() {
+        val manager = spirc.context.getSystemService(ConnectivityManager::class.java) ?: return
+        val online = callbackFlow {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) { trySend(false) }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    trySend(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                }
+            }
+            try {
+                manager.registerDefaultNetworkCallback(callback)
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Cannot monitor connectivity", error)
+                close()
+                return@callbackFlow
+            }
+            awaitClose { manager.unregisterNetworkCallback(callback) }
+        }.distinctUntilChanged().onEach { Spirc.setNetworkValidated(it) }
+        spirc.scope.launch {
+            val recovery = NetworkRecovery()
+            combine(online, state, settingsRepository.playbackSettings.map { it.poorConnectivity }.distinctUntilChanged()) {
+                connected, runtime, enabled -> Triple(connected, runtime, enabled)
+            }.collectLatest { (connected, runtime, enabled) ->
+                if (cc.tomko.outify.BuildConfig.DEBUG) {
+                    PlaybackTrace.log("Internet validated=$connected runtime=$runtime poorConnectivity=$enabled")
+                }
+                if (recovery.update(connected, runtime, enabled)) {
+                    delay(1_000)
+                    if (state.value == SpircState.Failed && recovery.consume()) {
+                        restart("internet restored")
+                    }
+                } else if (connected && runtime == SpircState.Ready) {
+                    // A brief outage may leave the original session healthy. Expire the
+                    // retry after the longest native playback grace plus a polling margin.
+                    delay(35_000)
+                    recovery.consume()
+                }
+            }
+        }
+    }
+
     private suspend fun initializeSpirc() {
         val transferSettings = settingsRepository.playbackSettings.first()
+        Spirc.setPoorConnectivity(transferSettings.poorConnectivity)
         Spirc.setTransferPreferences(transferSettings.autoTransfer, transferSettings.smartTransfer)
         val gapless = settingsRepository.gaplessPlayback.first()
         val normalise = settingsRepository.normalizePlayback.first()
@@ -219,6 +275,7 @@ class SpircController @Inject constructor(
             }
 
             override fun becameInactive() {
+                if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("native device inactive")
                 playbackStateHolder.setActiveDevice(false)
             }
 
@@ -279,12 +336,14 @@ class SpircController @Inject constructor(
     }
 
     private fun updateState(state: SpircState) {
-        if (!state.isUsable) collectionSync.pause()
         if (_state.value == state) return
 
+        if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("Connect ${_state.value} -> $state")
         Log.i(TAG, "state ${_state.value} -> $state")
         _state.value = state
         spirc.onStateChanged(state)
+        // Establish the handoff before invalidating the old collection lease.
+        if (!state.isUsable) collectionSync.pause()
     }
 }
 

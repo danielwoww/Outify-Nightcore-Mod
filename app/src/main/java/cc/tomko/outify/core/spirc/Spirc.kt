@@ -46,6 +46,15 @@ interface SpircDeviceCallback {
 }
 
 object Spirc {
+    @JvmStatic
+    external fun setNetworkValidated(validated: Boolean)
+
+    @JvmStatic
+    external fun setPoorConnectivity(enabled: Boolean)
+
+    @JvmStatic
+    external fun drainingLocalAudio(): Boolean
+
     /** Also applies to automatic native reconnects; manual transfers remain explicit. */
     @JvmStatic
     external fun setTransferPreferences(autoTransfer: Boolean, smartTransfer: Boolean)

@@ -35,6 +35,10 @@ class PlaybackSettingViewModel @Inject constructor(
     val lyricsFallbackEnabled: Flow<Boolean> =
         settingsRepository.lyricsFallbackEnabled
 
+    fun setPoorConnectivity(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setPoorConnectivity(enabled) }
+    }
+
     fun setGaplessPlayback(enabled: Boolean) {
         viewModelScope.launch {
             _needsRestart.value = true

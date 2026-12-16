@@ -16,6 +16,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -357,11 +358,34 @@ class QueueViewModel @Inject constructor(
         allPreviousUris = newPreviousUris
         allNextUris = newNextUris
 
+        val before = playbackStateHolder.state.value
+        val beforeMs = playbackStateHolder.estimatePosition().inWholeMilliseconds
+        val sentAt = System.currentTimeMillis()
         try {
             // 7. Strip the DTO down to raw URIs for Spirc (assuming it still only takes Array<String>)
-            spirc.setQueue(newNextUris.map { it.uri }.toTypedArray(), currentTrackEntry?.audio?.uri)
+            // No playing track, as in SpircWrapper.playNext: the sheet only changes what comes
+            // next. Naming the current track made native set it again (it is not in this list,
+            // so the first upcoming track became "current") and re-seek to a wall-clock position
+            // that lags above 1x, so the song jumped back. Trade-off: native clears its
+            // previous-tracks history on this path.
+            spirc.setQueue(newNextUris.map { it.uri }.toTypedArray(), null)
         } catch (e: Exception) {
             _queueState.update { it.copy(error = e.message) }
+            return@withContext
+        }
+        if (cc.tomko.outify.BuildConfig.DEBUG && before.isPlaying) {
+                // A native re-seek reports its new position at once, so 1.5 s is enough to see it.
+                delay(1_500)
+                val after = playbackStateHolder.state.value
+                val expectedMs =
+                    beforeMs + ((System.currentTimeMillis() - sentAt) * before.playbackSpeed).toLong()
+                val driftMs = playbackStateHolder.estimatePosition().inWholeMilliseconds - expectedMs
+                android.util.Log.i(
+                    "OutifyFix",
+                    "queue edit: position drift $driftMs ms after 1.5 s, " +
+                            "same track=${after.currentAudio?.uri == before.currentAudio?.uri} " +
+                            "(a jump back would show as a large negative drift)"
+                )
         }
     }
 

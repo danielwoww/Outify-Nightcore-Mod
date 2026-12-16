@@ -46,6 +46,27 @@ pub fn device_cb() -> Option<Arc<JavaCallback>> {
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_cc_tomko_outify_core_spirc_Spirc_setNetworkValidated(
+    _env: JNIEnv, _this: JClass, validated: jboolean,
+) {
+    crate::spirc::NETWORK_VALIDATED.store(validated != 0, std::sync::atomic::Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cc_tomko_outify_core_spirc_Spirc_setPoorConnectivity(
+    _env: JNIEnv, _this: JClass, enabled: jboolean,
+) {
+    crate::spirc::set_poor_connectivity(enabled != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cc_tomko_outify_core_spirc_Spirc_drainingLocalAudio(
+    _env: JNIEnv, _this: JClass,
+) -> jboolean {
+    crate::spirc::draining_local_audio() as jboolean
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_cc_tomko_outify_core_spirc_Spirc_setTransferPreferences(
     _env: JNIEnv,
     _this: JClass,

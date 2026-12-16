@@ -90,12 +90,160 @@ static TRANSFER_PREFERENCES: AtomicU8 = AtomicU8::new(AUTO_TRANSFER | SMART_TRAN
 /// to permit taking playback from an explicitly paused (never buffering) device.
 pub static ALLOW_TRANSFER_FROM_PAUSED_REMOTE: AtomicBool = AtomicBool::new(false);
 static CURRENT_CONTEXT: OnceCell<Mutex<Option<CurrentContext>>> = OnceCell::new();
+static POOR_CONNECTIVITY: AtomicBool = AtomicBool::new(true);
+pub static NETWORK_VALIDATED: AtomicBool = AtomicBool::new(false);
+static DRAINING_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_poor_connectivity(enabled: bool) {
+    POOR_CONNECTIVITY.store(enabled, Ordering::Release);
+}
+
+pub fn draining_local_audio() -> bool {
+    locally_active(DRAINING_GENERATION.load(Ordering::Acquire))
+        || HANDOFF.lock().is_ok_and(|slot| slot.is_some())
+}
+
+fn runtime_ready() -> bool {
+    SpircState::from_u8(STATE.load(Ordering::Acquire)) == SpircState::Ready
+}
+
+/// Only finish already loaded audio. No new track loads or transfers on a dead session.
+pub async fn play_through_dropout(instance: &str) {
+    let Ok(Some((generation, mut events))) = with_spirc(|rt| {
+        let session = rt.spirc.session();
+        (runtime_ready() && session.instance_id() == instance && session.is_invalid() && locally_active(rt.generation)
+            && is_playing() && PLAYBACK_INTENT.can_play())
+            .then(|| (rt.generation, rt.player.get_player_event_channel()))
+    }) else { return };
+    DRAINING_GENERATION.store(generation, Ordering::Release);
+    let start = Instant::now();
+    let mut last_packet = start;
+    let mut packets = crate::playback::packet_count();
+    info!("session interrupted, playing buffered audio");
+    let mut ended = false;
+    'drain: while locally_active(generation) && is_playing() && PLAYBACK_INTENT.can_play()
+        && runtime_ready()
+        && crate::dropout::can_continue(
+            POOR_CONNECTIVITY.load(Ordering::Acquire), start.elapsed(), last_packet.elapsed(),
+            NETWORK_VALIDATED.load(Ordering::Acquire),
+        )
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let count = crate::playback::packet_count();
+        if count != packets {
+            last_packet = Instant::now();
+            packets = count;
+        }
+        // Connect normally forwards these events, but its task may already be gone.
+        while let Ok(event) = events.try_recv() {
+            if !locally_active(generation) { break; }
+            match event {
+                PlayerEvent::PositionChanged { position_ms, .. }
+                | PlayerEvent::PositionCorrection { position_ms, .. } => {
+                    LAST_POSITION.store(position_ms, Ordering::Relaxed);
+                }
+                PlayerEvent::Paused { position_ms, .. } => {
+                    LAST_POSITION.store(position_ms, Ordering::Relaxed);
+                    ended = true;
+                    break 'drain;
+                }
+                PlayerEvent::Stopped { .. } | PlayerEvent::EndOfTrack { .. } | PlayerEvent::TrackChanged { .. } => {
+                    ended = true;
+                    break 'drain;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !ended && runtime_ready() && crate::dropout::retain_decoder(
+        NETWORK_VALIDATED.load(Ordering::Acquire),
+        locally_active(generation) && is_playing(),
+        PLAYBACK_INTENT.can_play(),
+        last_packet.elapsed(),
+    ) {
+        info!("network restored, keeping the local decoder during reconnect");
+        return;
+    }
+    // The usual progress report can be five seconds old. Freeze the decoder at
+    // its actual position without changing user intent. A stalled read must
+    // never block the reconnect, nor can a replaced runtime write its position.
+    if runtime_ready() && locally_active(generation) && is_playing() && PLAYBACK_INTENT.can_play()
+        && last_packet.elapsed() < Duration::from_millis(1500)
+    {
+        let _ = with_spirc(|rt| {
+            if rt.generation == generation { rt.player.pause(); }
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            while let Some(event) = events.recv().await {
+                if let PlayerEvent::Paused { position_ms, .. } = event {
+                    if locally_active(generation) {
+                        LAST_POSITION.store(position_ms, Ordering::Relaxed);
+                    }
+                    break;
+                }
+            }
+        }).await;
+    }
+    let _ = DRAINING_GENERATION.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+    info!("buffer grace ended after {:?}", start.elapsed());
+}
+
+static TRACK_DURATION_MS: AtomicU32 = AtomicU32::new(0);
+static LIVE_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HANDOFF: Mutex<Option<std::sync::Weak<Player>>> = Mutex::new(None);
+
+pub struct RetainedPlayer {
+    player: Arc<Player>,
+    mixer: Arc<dyn mixer::Mixer>,
+    username: String,
+}
+
+impl RetainedPlayer {
+    pub fn stop(&self) {
+        self.player.stop();
+    }
+}
+
+impl Drop for RetainedPlayer {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = HANDOFF.lock() { *slot = None; }
+    }
+}
+
+pub fn retain_player() -> Option<RetainedPlayer> {
+    let generation = DRAINING_GENERATION.load(Ordering::Acquire);
+    let retained = with_spirc(|rt| {
+        if rt.generation != generation || !locally_active(generation)
+            || !rt.spirc.session().is_invalid() || !PLAYBACK_INTENT.can_play()
+        {
+            return None;
+        }
+        let retained = RetainedPlayer {
+            player: rt.player.clone(),
+            mixer: rt.mixer.clone(),
+            username: rt.spirc.session().username(),
+        };
+        *HANDOFF.lock().ok()? = Some(Arc::downgrade(&retained.player));
+        Some(retained)
+    }).ok().flatten();
+    let _ = DRAINING_GENERATION.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+    retained
+}
+
 static IS_PLAYING: AtomicBool = AtomicBool::new(false);
 static PLAYBACK_INTENT: crate::playback_intent::PlaybackIntent =
     crate::playback_intent::PlaybackIntent::new();
 static IS_SHUFFLING: AtomicBool = AtomicBool::new(false);
 static REPEAT_MODE: AtomicU8 = AtomicU8::new(RepeatMode::Off as u8);
 static LAST_POSITION: AtomicU32 = AtomicU32::new(0);
+/// Set when a track ran out (EndOfTrack) and cleared once the next one plays. A track change
+/// while it is set is a natural transition, whose buffered tail must still be heard; any
+/// other track change (skip, load, transfer) makes the buffered audio stale.
+static NATURAL_TRACK_END: AtomicBool = AtomicBool::new(false);
+/// Whether the player has nothing loaded: before the first load and after the queue ended.
+/// librespot ignores play/next/prev/seek then and emits no event, so the command watchdog
+/// must not wait for one.
+static PLAYER_STOPPED: AtomicBool = AtomicBool::new(true);
 /// Generation of the runtime whose own Connect player was last activated, 0 when none.
 /// The player emits SessionConnected/SessionClientChanged only from its own activation
 /// and SessionDisconnected when it hands playback away, so this is authoritative even
@@ -119,6 +267,11 @@ fn locally_active(generation: u64) -> bool {
 
 pub fn set_playback_paused(paused: bool) {
     PLAYBACK_INTENT.set_paused(paused);
+    if paused && let Ok(slot) = HANDOFF.lock()
+        && let Some(player) = slot.as_ref().and_then(std::sync::Weak::upgrade)
+    {
+        player.pause();
+    }
 }
 
 pub fn is_playing() -> bool {
@@ -236,6 +389,9 @@ pub fn set_transfer_preferences(auto: bool, smart: bool) {
 }
 
 pub struct SpircRuntime {
+    // Keep the current decoder alive if the Connect task exits during a dropout.
+    player: Arc<Player>,
+    mixer: Arc<dyn mixer::Mixer>,
     spirc: Arc<Spirc>,
     /// Generation of this build, used by the watchdog and the pending-command
     /// tracker to tell this runtime apart from a superseded one.
@@ -252,6 +408,7 @@ impl SpircRuntime {
         bitrate: Bitrate,
         crossfade: Duration,
         generation: u64,
+        retained: Option<&RetainedPlayer>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let player_config = PlayerConfig {
             // TODO: Make configurable from app
@@ -272,17 +429,24 @@ impl SpircRuntime {
             librespot_playback::audio_backend::find(None).ok_or("no audio backend available")?;
         let mixer_builder = mixer::find(None).ok_or("no mixer builder available")?;
 
-        let mixer_impl = mixer_builder(mixer_config)?;
-
-        let player = Player::new(
-            player_config,
-            session.clone(),
-            mixer_impl.get_soft_volume(),
-            move || sink_builder(None, audio_format),
-        );
+        let (mixer_impl, player) = if let Some(old) = retained {
+            (old.mixer.clone(), old.player.clone())
+        } else {
+            let mixer = mixer_builder(mixer_config)?;
+            let player = Player::new(
+                player_config,
+                session.clone(),
+                mixer.get_soft_volume(),
+                move || sink_builder(None, audio_format),
+            );
+            (mixer, player)
+        };
 
         let connect_config = ConnectConfig {
             name: device_name,
+            emit_set_queue_events: true,
+            retained_duration_ms: retained.map(|_| TRACK_DURATION_MS.load(Ordering::Relaxed)),
+            initial_volume: retained.map_or(u16::MAX / 2, |old| old.mixer.volume()),
             ..Default::default()
         };
 
@@ -292,12 +456,19 @@ impl SpircRuntime {
             connect_config,
             session.clone(),
             credentials,
-            player,
-            mixer_impl,
+            player.clone(),
+            mixer_impl.clone(),
             Some(event_tx.clone()),
         )
         .await?;
 
+        if let Some(old) = retained {
+            if old.username.is_empty() || old.username != session.username() {
+                player.stop();
+                return Err("account changed during reconnect".into());
+            }
+            player.reconnect_session(session.clone());
+        }
         let spirc = Arc::new(spirc);
         // Subscribe before the dealer builder is consumed by spirc_future.
         // This restores current membership only; it never creates a new Jam.
@@ -306,10 +477,16 @@ impl SpircRuntime {
         }
         let spirc_task = tokio::spawn(spirc_future);
 
-        // Handling received Player Events
+        // An invalid session can still forward a final event as its task exits.
+        // Its handoff pause must not overwrite intent or mute a replacement player.
+        let source = Arc::downgrade(&spirc);
         tokio::spawn(async move {
             let mut rx = event_rx;
             while let Some(ev) = rx.recv().await {
+                let Some(source) = source.upgrade() else { break };
+                if source.session().is_invalid() || RUNTIME_GENERATION.load(Ordering::Acquire) != generation {
+                    break;
+                }
                 handle_event(ev, generation);
             }
             info!("spirc runtime event receiver closed");
@@ -333,7 +510,7 @@ impl SpircRuntime {
             bitrate as u32, gapless, normalisation
         );
 
-        Ok(Self { spirc, generation })
+        Ok(Self { player, mixer: mixer_impl, spirc, generation })
     }
 
     pub fn play(&self) -> Result<(), librespot_core::Error> {
@@ -352,6 +529,11 @@ impl SpircRuntime {
     }
 
     pub fn pause(&self) -> Result<(), librespot_core::Error> {
+        if self.spirc.session().is_invalid() {
+            self.player.pause();
+            clear_command_ack();
+            return Ok(());
+        }
         self.spirc.pause()?;
         // Pausing an already paused/loading runtime need not emit an event.
         // Cancel an outstanding play ack instead of causing a false stall/rebuild.
@@ -452,10 +634,15 @@ impl SpircRuntime {
     /// Records that a command was sent to the Connect task, so the watchdog
     /// can restart the runtime if no resulting player event arrives in time.
     fn arm(&self, label: &'static str) {
+        if PLAYER_STOPPED.load(Ordering::Relaxed) {
+            info!("[fix] {label} while the player is stopped: not arming the command watchdog");
+            return;
+        }
         arm_command_ack(self.generation, label);
     }
 
     pub fn shutdown(&self) {
+        self.player.stop();
         let _ = self.spirc.shutdown();
     }
 
@@ -495,26 +682,11 @@ impl SpircRuntime {
 
     // Build the saved context; only the guarded Connect command may load it.
     fn resume_request(&self, was_playing: bool) -> Option<LoadRequest> {
-        let context = match CURRENT_CONTEXT.get() {
-            Some(c) => match c.lock().unwrap().clone() {
-                Some(c) => c,
-                None => return None,
-            },
-            None => return None,
-        };
-
-        // Starting from latest recorded track
-        let last_uri = match current_track() {
-            Some(l) => l,
-            None => {
-                // Using the context default
-                context.uri.clone()
-            }
-        };
-
+        let context = CURRENT_CONTEXT.get()?.lock().ok()?.clone();
+        let last_uri = current_track().or_else(|| context.as_ref().map(|c| c.uri.clone()))?;
+        if context.is_none() && !was_playing { return None; }
         let start_playing = PLAYBACK_INTENT.should_resume(
-            was_playing,
-            context.options.start_playing,
+            was_playing, context.as_ref().is_none_or(|c| c.options.start_playing),
         );
         let seek_to = LAST_POSITION.load(std::sync::atomic::Ordering::Relaxed);
         let shuffle = IS_SHUFFLING.load(std::sync::atomic::Ordering::Relaxed);
@@ -532,12 +704,19 @@ impl SpircRuntime {
 
         let options = LoadRequestOptions {
             context_options: Some(context_options),
-            playing_track: Some(librespot_connect::PlayingTrack::Uri(last_uri)),
+            playing_track: Some(librespot_connect::PlayingTrack::Uri(last_uri.clone())),
             start_playing,
             seek_to,
         };
 
-        Some(LoadRequest::from_context_uri(context.uri.to_string(), options))
+        if let Some(context) = context {
+            Some(LoadRequest::from_context_uri(context.uri, options))
+        } else {
+            let queue = LIVE_QUEUE.lock().ok()?;
+            let tracks = crate::dropout::resume_tracks(&last_uri, queue.as_slice());
+            info!("restoring inherited queue with {} tracks, playing={start_playing}", tracks.len());
+            Some(LoadRequest::from_tracks(tracks, options))
+        }
     }
 }
 
@@ -571,6 +750,10 @@ fn spawn_watchdog(spirc: Arc<Spirc>, spirc_task: JoinHandle<()>, generation: u64
                 return;
             }
 
+            // The session listener owns invalid sessions, including the buffer grace period.
+            if spirc.session().is_invalid() {
+                return;
+            }
             warn!("spirc watchdog: {reason}, requesting restart");
             if let Err(e) = request_restart(reason).await {
                 error!("spirc watchdog restart failed: {e}");
@@ -719,6 +902,8 @@ fn handle_event(event: PlayerEvent, generation: u64) {
             position_ms,
         } => {
             clear_command_ack();
+            NATURAL_TRACK_END.store(false, Ordering::Relaxed);
+            PLAYER_STOPPED.store(false, Ordering::Relaxed);
             notify_buffer_state("stopped");
             if !PLAYBACK_INTENT.can_play() {
                 // Commands queued before a pause (or a transfer during rebuild) can
@@ -736,8 +921,20 @@ fn handle_event(event: PlayerEvent, generation: u64) {
             crate::jni_utils::playback::on_player_status(true);
         }
 
+        PlayerEvent::EndOfTrack { .. } => {
+            NATURAL_TRACK_END.store(true, Ordering::Relaxed);
+        }
+
         PlayerEvent::TrackChanged { audio_item } => {
+            TRACK_DURATION_MS.store(audio_item.duration_ms, Ordering::Relaxed);
             clear_command_ack();
+            PLAYER_STOPPED.store(false, Ordering::Relaxed);
+            if NATURAL_TRACK_END.swap(false, Ordering::Relaxed) {
+                info!("[fix] track ran out: keeping its buffered tail");
+            } else {
+                info!("[fix] track changed by skip or load: dropping buffered audio");
+                crate::jni_utils::playback::on_output_discontinuity();
+            }
             LAST_POSITION.store(0, std::sync::atomic::Ordering::Relaxed);
             crate::jni_utils::playback::on_player_track_update(audio_item.track_id.clone());
         }
@@ -748,6 +945,8 @@ fn handle_event(event: PlayerEvent, generation: u64) {
             position_ms,
         } => {
             clear_command_ack();
+            NATURAL_TRACK_END.store(false, Ordering::Relaxed);
+            PLAYER_STOPPED.store(false, Ordering::Relaxed);
             IS_PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
             LAST_POSITION.store(position_ms, std::sync::atomic::Ordering::Relaxed);
             notify_buffer_state("stopped");
@@ -764,8 +963,11 @@ fn handle_event(event: PlayerEvent, generation: u64) {
             position_ms,
         } => {
             clear_command_ack();
+            NATURAL_TRACK_END.store(false, Ordering::Relaxed);
             LAST_POSITION.store(position_ms, std::sync::atomic::Ordering::Relaxed);
 
+            info!("[fix] seeked to {position_ms} ms: dropping buffered audio");
+            crate::jni_utils::playback::on_output_discontinuity();
             update_current_track(track_id.clone());
             crate::jni_utils::playback::on_player_position_update(position_ms, track_id.clone());
         }
@@ -783,8 +985,12 @@ fn handle_event(event: PlayerEvent, generation: u64) {
         }
         PlayerEvent::Stopped { .. } => {
             clear_command_ack();
+            NATURAL_TRACK_END.store(false, Ordering::Relaxed);
+            PLAYER_STOPPED.store(true, Ordering::Relaxed);
             IS_PLAYING.store(false, Ordering::Relaxed);
             notify_buffer_state("stopped");
+            info!("[fix] player stopped: letting buffered audio play out");
+            crate::jni_utils::playback::on_playback_stopped();
             crate::jni_utils::playback::on_player_status(false);
         }
         PlayerEvent::TimeToPreloadNextTrack {
@@ -792,6 +998,13 @@ fn handle_event(event: PlayerEvent, generation: u64) {
             track_id,
         } => {
             info!("preloading track {track_id}");
+        }
+        PlayerEvent::SetQueue { current_track: Some(track), next_tracks, .. } => {
+            if let Ok(mut queue) = LIVE_QUEUE.lock() {
+                queue.clear();
+                queue.push(track.uri);
+                queue.extend(next_tracks.into_iter().map(|track| track.uri));
+            }
         }
         PlayerEvent::AddedToQueue { track_id } => {
             info!("track queued: {track_id}");
@@ -916,11 +1129,25 @@ pub fn store_settings(
 
 /// Builds the Connect runtime from the currently stored settings.
 pub async fn start_runtime() -> Result<(), SpircError> {
+    start_with_player(None).await
+}
+
+pub async fn start_with_player(retained: Option<&RetainedPlayer>) -> Result<(), SpircError> {
     let settings = current_settings();
+    // librespot uses a process-wide OnceLock. Apply before the first file opens.
+    if POOR_CONNECTIVITY.load(Ordering::Acquire) {
+        let _ = librespot_audio::AudioFetchParams::set(librespot_audio::AudioFetchParams {
+            read_ahead_during_playback: crate::dropout::EXTENDED,
+            ..Default::default()
+        });
+    }
 
     // A new build gets a fresh generation so a watchdog or pending command of
     // a superseded runtime can never be mistaken for this one.
     let generation = RUNTIME_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    // A fresh player has nothing loaded.
+    PLAYER_STOPPED.store(true, Ordering::Relaxed);
+    NATURAL_TRACK_END.store(false, Ordering::Relaxed);
 
     let lock = SPIRC_RUNTIME.get_or_init(|| RwLock::new(None));
     if lock.read().map(|g| g.is_some()).unwrap_or(true) {
@@ -956,6 +1183,7 @@ pub async fn start_runtime() -> Result<(), SpircError> {
         settings.bitrate,
         settings.crossfade,
         generation,
+        retained,
     )
     .await
     .map_err(|e| SpircError::Other(e.to_string()))?;
@@ -987,7 +1215,13 @@ pub fn teardown_runtime(reason: &str) {
         info!("tearing down spirc runtime ({reason})");
         mark_locally_inactive(runtime.generation);
         clear_command_ack();
-        runtime.shutdown();
+        let retained = HANDOFF.lock().is_ok_and(|slot| {
+            slot.as_ref().and_then(std::sync::Weak::upgrade)
+                .is_some_and(|player| Arc::ptr_eq(&player, &runtime.player))
+        });
+        if !retained {
+            runtime.shutdown();
+        }
     }
 }
 
@@ -1198,14 +1432,16 @@ pub async fn automatic_transfer(force_smart: bool, restore: Option<bool>) -> Res
 }
 
 /// Re-establishes playback using exactly the same safety policy as cold startup.
-pub async fn reestablish_after_restart(was_playing: bool) {
+pub async fn reestablish_after_restart(was_playing: bool) -> bool {
     match automatic_transfer(false, Some(was_playing)).await {
-        Ok(true) => info!("restored playback after restart"),
-        Ok(false) => info!(
-            "skipping automatic transfer: disabled, in a Jam, or remote playback is protected"
-        ),
+        Ok(true) => {
+            info!("restored playback after restart");
+            return true;
+        }
+        Ok(false) => info!("automatic transfer disabled or another session owns playback"),
         Err(error) => warn!("skipping automatic transfer: {error}"),
     }
+    false
 }
 
 // Notifies UI of buffer state with given method

@@ -43,6 +43,7 @@ data class BackupPreferences(
     val shuffle: Boolean? = null,
     val repeat: Boolean? = null,
     val repeatTrack: Boolean? = null,
+    val poorConnectivity: Boolean? = null,
     val gapless: Boolean? = null,
     val normalizeAudio: Boolean? = null,
     val keepalive: Boolean? = null,
@@ -103,6 +104,7 @@ class BackupRepository @Inject constructor(
                 shuffle = prefs[SettingsRepository.Keys.SHUFFLE],
                 repeat = prefs[SettingsRepository.Keys.REPEAT],
                 repeatTrack = prefs[SettingsRepository.Keys.REPEAT_TRACK],
+                poorConnectivity = prefs[SettingsRepository.Keys.POOR_CONNECTIVITY],
                 gapless = prefs[SettingsRepository.Keys.GAPLESS],
                 normalizeAudio = prefs[SettingsRepository.Keys.NORMALIZE_AUDIO],
                 keepalive = prefs[SettingsRepository.Keys.KEEPALIVE],
@@ -173,6 +175,7 @@ class BackupRepository @Inject constructor(
             prefs.shuffle?.let { data[SettingsRepository.Keys.SHUFFLE] = it }
             prefs.repeat?.let { data[SettingsRepository.Keys.REPEAT] = it }
             prefs.repeatTrack?.let { data[SettingsRepository.Keys.REPEAT_TRACK] = it }
+            prefs.poorConnectivity?.let { data[SettingsRepository.Keys.POOR_CONNECTIVITY] = it }
             prefs.gapless?.let { data[SettingsRepository.Keys.GAPLESS] = it }
             prefs.normalizeAudio?.let { data[SettingsRepository.Keys.NORMALIZE_AUDIO] = it }
             prefs.keepalive?.let { data[SettingsRepository.Keys.KEEPALIVE] = it }

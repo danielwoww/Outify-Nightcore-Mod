@@ -11,6 +11,8 @@ use crate::jni_utils::jni_bridge::JavaCallback;
 //   void onPlayingStatus(boolean playing)
 //   void onShuffleChanged(boolean shuffle)
 //   void onRepeatChanged(boolean context, boolean track)
+//   void onOutputDiscontinuity()
+//   void onPlaybackStopped()
 static PLAYER_CB: OnceCell<Mutex<Option<Arc<JavaCallback>>>> = OnceCell::new();
 
 pub const METHOD_TRACK_CHANGE: usize = 0;
@@ -18,13 +20,17 @@ pub const METHOD_POSITION_UPDATE: usize = 1;
 pub const METHOD_PLAYING_STATUS: usize = 2;
 pub const METHOD_SHUFFLE_CHANGED: usize = 3;
 pub const METHOD_REPEAT_CHANGED: usize = 4;
+pub const METHOD_OUTPUT_DISCONTINUITY: usize = 5;
+pub const METHOD_PLAYBACK_STOPPED: usize = 6;
 
-const PLAYER_METHODS: [(&str, &str); 5] = [
+const PLAYER_METHODS: [(&str, &str); 7] = [
     ("onTrackChange", "(Ljava/lang/String;Ljava/lang/String;)V"),
     ("onPositionUpdate", "(Ljava/lang/String;JLjava/lang/String;)V"),
     ("onPlayingStatus", "(Z)V"),
     ("onShuffleChanged", "(Z)V"),
     ("onRepeatChanged", "(ZZ)V"),
+    ("onOutputDiscontinuity", "()V"),
+    ("onPlaybackStopped", "()V"),
 ];
 
 // Returns a cheap clone of the registered player listener

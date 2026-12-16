@@ -22,6 +22,7 @@ import cc.tomko.outify.core.model.asInt
 import cc.tomko.outify.core.model.toPlayableAudio
 import cc.tomko.outify.core.spirc.SpircWrapper
 import cc.tomko.outify.data.repository.SettingsRepository
+import cc.tomko.outify.debug.PlaybackTrace
 import cc.tomko.outify.playback.callbacks.PlayerEventCallback
 import cc.tomko.outify.playback.model.RepeatMode
 import cc.tomko.outify.services.PlaybackService
@@ -153,11 +154,11 @@ class Player @Inject constructor(
                 }
 
                 override fun onPlayingStatus(playing: Boolean) {
-                    if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "native playing=$playing localAllowed=${stateHolder.localPlaybackAllowed} intent=${stateHolder.playbackIntent.state.value}")
+                    if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("native playing=$playing localAllowed=${stateHolder.localPlaybackAllowed} intent=${stateHolder.playbackIntent.state.value}")
                     nativePlaying = playing
                     val generation = stateHolder.captureLocalEvent()
                     if (!stateHolder.localPlaybackAllowed) {
-                        engine.pause(); return
+                        engine.mute("native status while playback is not local"); return
                     }
                     if (!playing || !stateHolder.playbackIntent.canPlay) engine.pause()
                     scope.launch {
@@ -180,6 +181,15 @@ class Player @Inject constructor(
                         }
                         invalidateState()
                     }
+                }
+
+                override fun onOutputDiscontinuity() {
+                    engine.flush("seek or track change")
+                }
+
+                override fun onPlaybackStopped() {
+                    // Followed by onPlayingStatus(false), whose pause leaves a draining track alone.
+                    if (stateHolder.localPlaybackAllowed && stateHolder.playbackIntent.canPlay) engine.drain()
                 }
 
                 override fun onShuffleChanged(shuffle: Boolean) {
@@ -215,8 +225,8 @@ class Player @Inject constructor(
             }
 
             override fun executePlayerCommand(command: Int) {
-                if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "audio focus command $command localAllowed=${stateHolder.localPlaybackAllowed}")
-                if (!stateHolder.localPlaybackAllowed) { engine.pause(); return }
+                if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("audio focus command $command localAllowed=${stateHolder.localPlaybackAllowed}")
+                if (!stateHolder.localPlaybackAllowed) { engine.mute("focus change while playback is not local"); return }
                 when (command) {
                     AudioFocusManager.PLAYER_COMMAND_WAIT_FOR_CALLBACK,
                     AudioFocusManager.PLAYER_COMMAND_DO_NOT_PLAY -> {
@@ -240,8 +250,8 @@ class Player @Inject constructor(
         audioFocusManager.setAudioAttributes(PlaybackService.AUDIO_ATTRIBUTES)
         scope.launch {
             stateHolder.playbackIntent.state.collect { intent ->
-                if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "intent $intent localAllowed=${stateHolder.localPlaybackAllowed}")
-                if (!stateHolder.localPlaybackAllowed) { engine.pause(); return@collect }
+                if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("intent $intent localAllowed=${stateHolder.localPlaybackAllowed}")
+                if (!stateHolder.localPlaybackAllowed) { engine.mute("intent change while playback is not local"); return@collect }
                 if (!intent.canPlay) {
                     engine.pause()
                     stateHolder.setPlaying(false)
@@ -282,6 +292,7 @@ class Player @Inject constructor(
             var outputPlaying = false
             var lastAllowed: Boolean? = null
             var wasAllowed = false
+            var lastMuted: Boolean? = null
             stateHolder.state.collect { state ->
                 val allowed = stateHolder.localPlaybackAllowed
                 if (allowed && !wasAllowed && nativePlaying && !state.isPlaying
@@ -294,12 +305,13 @@ class Player @Inject constructor(
                 wasAllowed = allowed
                 if (cc.tomko.outify.BuildConfig.DEBUG && lastAllowed != stateHolder.localPlaybackAllowed) {
                     lastAllowed = stateHolder.localPlaybackAllowed
-                    Log.i("OutifyPause", "localPlaybackAllowed=$lastAllowed playing=${state.isPlaying} audio=${state.currentAudio?.uri}")
+                    PlaybackTrace.log("localPlaybackAllowed=$lastAllowed playing=${state.isPlaying} owner=${state.owner}")
                 }
                 if (!stateHolder.localPlaybackAllowed) {
-                    engine.pause()
+                    if (lastMuted != true) engine.mute("playback is no longer local")
                     audioFocusManager.updateAudioFocus(false, STATE_IDLE)
                 }
+                lastMuted = !stateHolder.localPlaybackAllowed
                 val shouldPlay =
                     stateHolder.localPlaybackAllowed && state.isPlaying && stateHolder.playbackIntent.canPlay
                 if (shouldPlay && !outputPlaying) {
@@ -415,14 +427,16 @@ class Player @Inject constructor(
             .setPlayWhenReady(ps.isPlaying, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackParameters(PlaybackParameters(ps.playbackSpeed, ps.playbackSpeed))
             .setCurrentMediaItemIndex(if (playlist.isNotEmpty()) 0 else C.INDEX_UNSET)
-            .setContentPositionMs(ps.position.active.inWholeMilliseconds)
+            // The estimate, not the last synced value: Media3 extrapolates from "now", so a
+            // stale value made the system seek bar jump back on every unrelated refresh.
+            .setContentPositionMs(stateHolder.estimatePosition().inWholeMilliseconds)
             .setIsLoading(ps.isBuffering)
             .setPlaylist(playlist)
             .build()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleSetPlayWhenReady($playWhenReady) localAllowed=${stateHolder.localPlaybackAllowed}")
+        if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("handleSetPlayWhenReady($playWhenReady) localAllowed=${stateHolder.localPlaybackAllowed}")
         if (!stateHolder.localPlaybackAllowed) {
             if (playWhenReady) spirc.playerPlay() else spirc.playerPause()
             return Futures.immediateVoidFuture()
@@ -454,7 +468,7 @@ class Player @Inject constructor(
         seekCommand: Int
     ): ListenableFuture<*> {
 //        spirc.seekTo(mediaItemIndex, positionMs)
-        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleSeek command=$seekCommand pos=$positionMs")
+        if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("handleSeek command=$seekCommand pos=$positionMs")
         when (seekCommand) {
             COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> spirc.playerPrevious()
             COMMAND_SEEK_TO_PREVIOUS -> spirc.playerPrevious()
@@ -470,7 +484,7 @@ class Player @Inject constructor(
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyPause", "handleStop")
+        if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("handleStop")
         spirc.playerPause()
         engine.pause()
         audioFocusManager.updateAudioFocus(false, STATE_IDLE)
@@ -513,13 +527,16 @@ class Player @Inject constructor(
         return super.handlePrepare()
     }
 
+    /**
+     * This player is a process-wide singleton that outlives [PlaybackService], and the native
+     * PCM and event callbacks can only be registered once. So a release only silences it:
+     * cancelling the scope or unregistering the callbacks would leave the next service with a
+     * player that decodes at full speed into nothing.
+     */
     public override fun handleRelease(): ListenableFuture<*> {
-        scope.cancel()
-        engine.pause()
+        engine.mute("player released")
         engine.releaseAudioTrack()
-        engine.releaseNative()
-
-        audioFocusManager.release()
+        audioFocusManager.updateAudioFocus(false, STATE_IDLE)
         return Futures.immediateVoidFuture()
     }
 

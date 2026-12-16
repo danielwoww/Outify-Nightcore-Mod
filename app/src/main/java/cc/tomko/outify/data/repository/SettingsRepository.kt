@@ -37,6 +37,7 @@ class SettingsRepository @Inject constructor(
         val SHUFFLE = booleanPreferencesKey("shuffle")
         val REPEAT = booleanPreferencesKey("repeat")
         val REPEAT_TRACK = booleanPreferencesKey("repeat_track")
+        val POOR_CONNECTIVITY = booleanPreferencesKey("poor_connectivity")
         val GAPLESS = booleanPreferencesKey("gapless")
         val NORMALIZE_AUDIO = booleanPreferencesKey("normalized_audio")
 
@@ -176,6 +177,7 @@ class SettingsRepository @Inject constructor(
         val bitrate = prefs[Keys.BITRATE] ?: default.bitrate.name
 
         PlaybackSettings(
+            poorConnectivity = prefs[Keys.POOR_CONNECTIVITY] ?: default.poorConnectivity,
             gapless = prefs[Keys.GAPLESS] ?: default.gapless,
             normalizeAudio = prefs[Keys.NORMALIZE_AUDIO] ?: default.normalizeAudio,
             keepalive = prefs[Keys.KEEPALIVE] ?: default.keepalive,
@@ -333,6 +335,10 @@ class SettingsRepository @Inject constructor(
             it[Keys.REPEAT] = repeat
             it[Keys.REPEAT_TRACK] = repeatTrack
         }
+    }
+
+    suspend fun setPoorConnectivity(enabled: Boolean) {
+        dataStore.edit { it[Keys.POOR_CONNECTIVITY] = enabled }
     }
 
     suspend fun setGaplessPlayback(enabled: Boolean) {
@@ -644,6 +650,7 @@ data class InterfaceSettings(
 
 data class PlaybackSettings(
     val gapless: Boolean = false,
+    val poorConnectivity: Boolean = true,
     val normalizeAudio: Boolean = false,
     val keepalive: Boolean = true,
     val autoTransfer: Boolean = true,

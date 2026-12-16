@@ -157,6 +157,16 @@ fun PlaybackSettingScreen(
                 }
 
                 entry {
+                    SwitchPreferenceEntry(
+                        title = { Text(stringResource(R.string.settings_poor_connectivity)) },
+                        description = stringResource(R.string.settings_poor_connectivity_desc),
+                        icon = { Icon(Icons.Default.Healing, contentDescription = null) },
+                        onCheckedChange = viewModel::setPoorConnectivity,
+                        isChecked = settings.poorConnectivity
+                    )
+                }
+
+                entry {
                     PreferenceEntry(
                         title = { Text(stringResource(R.string.settings_crossfade)) },
                         description = stringResource(R.string.settings_crossfade_desc),

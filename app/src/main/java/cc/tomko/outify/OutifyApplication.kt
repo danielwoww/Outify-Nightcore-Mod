@@ -80,6 +80,7 @@ class OutifyApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
 
         if (BuildConfig.DEBUG) {
+            cc.tomko.outify.debug.PlaybackTrace.start(cacheDir)
             cc.tomko.outify.debug.HangWatchdog.start()
             android.os.StrictMode.setThreadPolicy(
                 android.os.StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build()

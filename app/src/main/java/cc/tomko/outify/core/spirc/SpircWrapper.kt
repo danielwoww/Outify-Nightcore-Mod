@@ -43,6 +43,9 @@ import kotlin.time.toDuration
 
 private const val TAG = "SpircWrapper"
 
+/** Same threshold librespot uses for "previous" (connect/src/spirc.rs, handle_prev). */
+private const val PREVIOUS_RESTARTS_AFTER_MS = 3_000L
+
 @Serializable
 data class QueueTrackDto(
     val uri: String,
@@ -119,8 +122,9 @@ class SpircWrapper @Inject constructor(
 
     /** Reflects a lifecycle state published by [SpircController]. */
     fun onStateChanged(state: SpircState) {
+        if (state == SpircState.Rebuilding) connectPlayback.beginRebuild()
+        else if (!state.isUsable) connectPlayback.clear()
         _isUsable.value = state.isUsable
-        if (!state.isUsable) connectPlayback.clear()
     }
 
     @Synchronized
@@ -509,8 +513,11 @@ class SpircWrapper @Inject constructor(
      */
     @Synchronized
     override fun playerPause(): Boolean {
-        routeRemote("pause")?.let { return it }
-        // Record intent even during a rebuild, before a delayed Playing event can arrive.
+        // An empty roster during activation or a rebuild cannot route a remote pause.
+        // Still latch a local pause so a delayed Playing event cannot undo it.
+        val snapshot = connectPlayback.snapshot.value
+        if (snapshot?.isRemote == true) return routeRemote("pause") ?: false
+        if (isUsable && !playbackStateHolder.localPlaybackAllowed) return false
         playbackStateHolder.playbackIntent.pauseByUser()
         Spirc.setPlaybackPaused(true)
         scope.launch { playbackStateHolder.setPlaying(false) }
@@ -544,6 +551,20 @@ class SpircWrapper @Inject constructor(
         playbackStateHolder.restorePlayer()
         routeRemote("skip_prev")?.let { return it }
         takeOverIfInactive()
+        // librespot decides between "restart this track" and "previous track" from a
+        // wall-clock position that assumes 1x, so above 1x it went to the previous track
+        // although more than 3 s had played. Decide here, from the real position.
+        val positionMs = playbackStateHolder.estimatePosition().inWholeMilliseconds
+        if (positionMs >= PREVIOUS_RESTARTS_AFTER_MS) {
+            if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyFix", "previous at $positionMs ms: restarting the track")
+            // Reset the local position now, so a quick second tap goes to the previous track.
+            scope.launch {
+                playbackStateHolder.seekTo(kotlin.time.Duration.ZERO)
+                playbackStateHolder.updatePosition(0)
+            }
+            return Spirc.seekTo(0)
+        }
+        if (cc.tomko.outify.BuildConfig.DEBUG) Log.i("OutifyFix", "previous at $positionMs ms: going to the previous track")
         return Spirc.playerPrevious()
     }
 
@@ -551,7 +572,7 @@ class SpircWrapper @Inject constructor(
      * Gets the previous tracks from queue
      */
     override suspend fun previousTracks(): List<QueueTrackDto> = withContext(Dispatchers.IO) {
-        val previousTracksJson = Spirc.nextTracks()
+        val previousTracksJson = Spirc.previousTracks()
         if (previousTracksJson.isEmpty() || previousTracksJson == "[]") return@withContext emptyList()
 
         try {

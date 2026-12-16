@@ -7,6 +7,13 @@ use librespot_playback::{audio_backend::AndroidSink, config::AudioFormat};
 use log::{error, warn};
 use once_cell::sync::OnceCell;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static PCM_PACKETS: AtomicU32 = AtomicU32::new(0);
+
+pub fn packet_count() -> u32 {
+    PCM_PACKETS.load(Ordering::Relaxed)
+}
 
 static JAVA_VM: OnceCell<JavaVM> = OnceCell::new();
 static PCM_CALLBACK: OnceCell<Mutex<Option<GlobalRef>>> = OnceCell::new();
@@ -119,6 +126,7 @@ extern "C" fn rust_pcm_trampoline(
         if let Some(call) = iface.CallVoidMethodA {
             unsafe {
                 call(env_raw, cb_ref.as_obj().as_raw(), method_id, args.as_ptr());
+                PCM_PACKETS.fetch_add(1, Ordering::Relaxed);
             }
         } else {
             error!("CallVoidMethodA not available in JNI interface");

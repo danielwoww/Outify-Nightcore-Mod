@@ -637,4 +637,6 @@
         <item quantity="one"> · %d episode</item>
         <item quantity="other"> · %d episodes</item>
     </plurals>
+    <string name="settings_poor_connectivity">Poor connectivity mode</string>
+    <string name="settings_poor_connectivity_desc">Buffer up to 30 seconds ahead and retry when internet returns. May use more data when skipping. Buffer size changes after restarting the app.</string>
 </resources>

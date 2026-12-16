@@ -8,8 +8,9 @@ use crate::session::with_session;
 
 use super::jni_bridge::{BridgeArg, dispatch};
 use crate::jni_impl::playback::{
-    METHOD_PLAYING_STATUS, METHOD_POSITION_UPDATE, METHOD_REPEAT_CHANGED, METHOD_SHUFFLE_CHANGED,
-    METHOD_TRACK_CHANGE, player_cb,
+    METHOD_OUTPUT_DISCONTINUITY, METHOD_PLAYBACK_STOPPED, METHOD_PLAYING_STATUS,
+    METHOD_POSITION_UPDATE, METHOD_REPEAT_CHANGED, METHOD_SHUFFLE_CHANGED, METHOD_TRACK_CHANGE,
+    player_cb,
 };
 
 static TRACK_JSON_CACHE: OnceCell<Mutex<Option<(String, String)>>> = OnceCell::new();
@@ -148,6 +149,20 @@ pub fn on_player_status(playing: bool) {
     };
 
     dispatch(cb, METHOD_PLAYING_STATUS, vec![BridgeArg::Bool(playing)]);
+}
+
+/// The audio Android has buffered is stale: it must be dropped, not played out.
+pub fn on_output_discontinuity() {
+    if let Some(cb) = player_cb() {
+        dispatch(cb, METHOD_OUTPUT_DISCONTINUITY, vec![]);
+    }
+}
+
+/// The player stopped for good (end of the queue): buffered audio should play out.
+pub fn on_playback_stopped() {
+    if let Some(cb) = player_cb() {
+        dispatch(cb, METHOD_PLAYBACK_STOPPED, vec![]);
+    }
 }
 
 pub fn on_shuffle_changed(shuffle: bool) {

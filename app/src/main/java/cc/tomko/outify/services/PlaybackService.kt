@@ -41,6 +41,7 @@ import cc.tomko.outify.data.dao.LikedDao
 import cc.tomko.outify.data.metadata.TrackMetadataHelper
 import cc.tomko.outify.data.repository.LikedRepository
 import cc.tomko.outify.data.repository.SettingsRepository
+import cc.tomko.outify.debug.PlaybackTrace
 import cc.tomko.outify.playback.PlaybackStateHolder
 import cc.tomko.outify.playback.Player
 import cc.tomko.outify.playback.model.RepeatMode
@@ -147,7 +148,7 @@ class PlaybackService : MediaLibraryService(),
     private val becomingNoisyListener = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
-            if (cc.tomko.outify.BuildConfig.DEBUG) android.util.Log.i("OutifyPause", "audio becoming noisy, playWhenReady=${player.playWhenReady}")
+            if (cc.tomko.outify.BuildConfig.DEBUG) PlaybackTrace.log("audio becoming noisy, playWhenReady=${player.playWhenReady}")
             if (playbackStateHolder.localPlaybackAllowed && player.playWhenReady) player.pause()
         }
     }
@@ -472,7 +473,8 @@ class PlaybackService : MediaLibraryService(),
 
         mediaLibrarySession?.run {
             if (playbackStateHolder.localPlaybackAllowed) player.stop()
-            player.release()
+            // Not player.release(): the player is a singleton and Media3 refuses every call
+            // on a released player, so a recreated service could never play again.
             release()
             mediaLibrarySession = null
         }

@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
+import cc.tomko.outify.BuildConfig
 import cc.tomko.outify.playback.callbacks.PlayerEventCallback
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -14,6 +15,12 @@ import kotlin.concurrent.withLock
 import kotlin.math.max
 
 private const val TAG = "AudioEngine"
+
+/** Debug builds only: one line per buffer decision, to confirm the pause/seek/skip handling. */
+private const val FIX_TAG = "OutifyFix"
+
+/** Most PCM held back while output is paused: a few packets, well under a second. */
+private const val PENDING_CAPACITY = 16 * 8192
 private const val MIN_SPEED = 0.25f
 private const val MAX_SPEED = 4f
 
@@ -72,7 +79,30 @@ class AudioEngine(
     private var resampleHasPrev = false
     private val resamplePrev = ShortArray(8)
 
+    /**
+     * PCM that reached this engine but not the track: the rest of a write that pause() cut
+     * short, and packets librespot still delivered before it stopped. Written first on resume,
+     * so pausing loses no audio. In write mode (position = bytes held); guarded by [writeLock].
+     */
+    private val pending: ByteBuffer =
+        ByteBuffer.allocateDirect(PENDING_CAPACITY).order(ByteOrder.nativeOrder())
+
+    /** Frames handed to the track since it was last flushed; only used for the debug log. */
+    @Volatile
+    private var framesWritten = 0L
+
     private val writeLock = ReentrantLock()
+
+    /** Frames written to [track] that it has not played yet. Approximate, for logging. */
+    private fun heldFrames(track: AudioTrack): Long = try {
+        (framesWritten - (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)).coerceAtLeast(0)
+    } catch (ignored: Exception) {
+        -1
+    }
+
+    private fun fixLog(message: String) {
+        if (BuildConfig.DEBUG) Log.i(FIX_TAG, message)
+    }
 
     private val writeWatchdog = AudioWriteWatchdog<AudioTrack>(
         position = { track ->
@@ -131,7 +161,10 @@ class AudioEngine(
                 && format == currentFormat
                 && existing.state == AudioTrack.STATE_INITIALIZED
             ) {
-                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) existing.play()
+                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    fixLog("output restarts: ${heldFrames(existing)} frames kept in the track, ${pending.position()} bytes pending")
+                    existing.play()
+                }
                 return true
             }
 
@@ -167,8 +200,8 @@ class AudioEngine(
             val frameSize = bytesPerSample * max(1, channels)
             // Sized for the fastest supported speed: at N x the track drains N times
             // faster, so a 1x-sized buffer (~20 ms) leaves only a few ms of headroom and
-            // underruns (crackles/dropouts). Pause and seek flush the track, so the
-            // extra size doesn't add control latency.
+            // underruns (crackles/dropouts). Seek and skip flush the track, so the
+            // extra size doesn't add control latency; a pause keeps it for the resume.
             val bufferSize = max(minBufferSize, frameSize * 1024) * MAX_SPEED.toInt()
 
             try {
@@ -218,6 +251,8 @@ class AudioEngine(
     fun releaseAudioTrack() {
         writeLock.withLock {
             resetResampler()
+            pending.clear()
+            framesWritten = 0
             appliedTrackRate = -1
             rejectedTrackRate = -1
             val t = audioTrack ?: return
@@ -258,24 +293,49 @@ class AudioEngine(
         unregisterPlayerEventListener()
     }
 
+    /**
+     * Stops output and keeps what the track has buffered, so [resume] continues with the very
+     * next sample. librespot resumes from its decoder position, which is ahead of the speaker
+     * by the track buffer; flushing here used to drop that much audio on every pause.
+     * Whatever makes the buffered audio stale calls [flush] instead.
+     */
     fun pause() {
         outputPaused = true
-        // Do not wait for writeLock before pausing: a blocking write may hold it.
-        // AudioTrack.pause() interrupts that write so teardown cannot deadlock.
+        // Never wait for writeLock here: a blocking write may hold it. AudioTrack.pause()
+        // makes that write return short, and onPcmReady keeps the rest in [pending].
+        val track = audioTrack ?: return
         try {
-            audioTrack?.pause()
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+                fixLog("pause without flush: ${heldFrames(track)} frames kept in the track")
+            }
         } catch (e: IllegalStateException) {
             Log.w(TAG, "pause() failed", e)
         }
+    }
+
+    /** Stops output for good: another device owns playback, so nothing buffered is still valid. */
+    fun mute(reason: String) {
+        pause()
+        flush(reason)
+    }
+
+    /**
+     * Lets the track play out what it has buffered and then stop: the end of the last track
+     * in a queue, which a pause would hold back and a flush would cut.
+     */
+    fun drain() {
         writeLock.withLock {
-            resetResampler()
-            audioTrack?.let {
-                try {
-                    it.pause()
-                    it.flush()
-                } catch (e: IllegalStateException) {
-                    Log.w(TAG, "pause() failed", e)
+            pending.clear()
+            val track = audioTrack ?: return
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    fixLog("drain: letting ${heldFrames(track)} buffered frames play out")
+                    track.stop()
+                    framesWritten = 0
                 }
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "drain() failed", e)
             }
         }
     }
@@ -298,17 +358,51 @@ class AudioEngine(
         )
     }
 
-    fun flush() {
-        writeLock.withLock {
-            resetResampler()
-            audioTrack?.let {
-                try {
-                    it.flush()
-                } catch (e: IllegalStateException) {
-                    Log.w(TAG, "flush() failed", e)
-                }
-            }
+    /**
+     * Discards everything buffered: the audio no longer belongs to what plays next (seek,
+     * skip, another device taking over). The next PCM frame restarts the track.
+     */
+    fun flush(reason: String) {
+        // Wake a blocking write first, it holds writeLock.
+        try {
+            audioTrack?.let { if (it.playState == AudioTrack.PLAYSTATE_PLAYING) it.pause() }
+        } catch (ignored: IllegalStateException) {
         }
+        writeLock.withLock { flushLocked(reason) }
+    }
+
+    private fun flushLocked(reason: String) {
+        resetResampler()
+        val pendingBytes = pending.position()
+        pending.clear()
+        val track = audioTrack ?: return
+        try {
+            val held = heldFrames(track)
+            // flush() only works on a paused or stopped track.
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+            track.flush()
+            framesWritten = 0
+            if (held > 0 || pendingBytes > 0) {
+                fixLog("flush ($reason): discarded $held frames in the track, $pendingBytes bytes pending")
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "flush() failed", e)
+        }
+    }
+
+    /** Keeps [length] bytes of [source] for the next write. Call under [writeLock]. */
+    private fun hold(source: ByteBuffer, offset: Int, length: Int) {
+        if (length <= 0) return
+        if (pending.remaining() < length) {
+            // Output stayed closed while librespot kept decoding: what is buffered is too
+            // old to continue from, so start clean when output reopens.
+            flushLocked("held audio overflowed while output was closed")
+            return
+        }
+        val slice = source.duplicate()
+        slice.limit(offset + length)
+        slice.position(offset)
+        pending.put(slice)
     }
 
     /**
@@ -321,16 +415,10 @@ class AudioEngine(
      */
     fun onPcmReady(size: Int, sampleRate: Int, channels: Int) {
         // Hold instead of dropping while muted (see OutputGate); never wait under writeLock,
-        // which pause() needs.
-        if (!outputGate.await(MUTED_PCM_WAIT_MS)) return
+        // which flush() needs.
+        val open = outputGate.await(MUTED_PCM_WAIT_MS)
         writeLock.withLock {
-            if (!outputOpen()) return
             pcmBuffer.order(ByteOrder.nativeOrder())
-
-            if (!ensureAudioTrack(sampleRate, channels, PcmFormat.S16)) {
-                Log.w(TAG, "ensureAudioTrack failed - dropping frame")
-                return
-            }
 
             val cap = pcmBuffer.capacity()
             if (size > cap) {
@@ -338,8 +426,18 @@ class AudioEngine(
                 return
             }
 
-            pcmBuffer.position(0)
-            pcmBuffer.limit(size)
+            if (!open || !outputOpen()) {
+                // Paused on this device: librespot stops within a packet or two, and these
+                // packets are the audio right after what the track holds. While another
+                // device owns playback they are dropped, as before.
+                if (stateHolder.localPlaybackAllowed) hold(pcmBuffer, 0, size)
+                return
+            }
+
+            if (!ensureAudioTrack(sampleRate, channels, PcmFormat.S16)) {
+                Log.w(TAG, "ensureAudioTrack failed - dropping frame")
+                return
+            }
 
             try {
                 val track = audioTrack ?: run {
@@ -348,17 +446,35 @@ class AudioEngine(
                 }
 
                 val speed = stateHolder.localSpeed.value.coerceIn(MIN_SPEED, MAX_SPEED)
-                val targetRate = if (speed == 1f) sampleRate else (sampleRate * speed).toInt()
-                val nativeOk = applyTrackRate(track, targetRate)
-                if (nativeOk) {
-                    resetResampler()
-                    writeToTrack(pcmBuffer, size, track)
-                } else {
-                    // Device can't resample this far natively: play at the source
-                    // rate and resample in software instead.
-                    applyTrackRate(track, sampleRate)
-                    val out = resamplePcmS16(pcmBuffer, size, channels, speed)
-                    if (out.limit() > 0) writeToTrack(out, out.limit(), track)
+                val frameBytes = 2 * max(1, channels)
+
+                // Audio held back while paused goes out first, in order.
+                if (pending.position() > 0) {
+                    pending.flip()
+                    val heldBytes = pending.limit()
+                    val used = emit(pending, heldBytes, track, sampleRate, channels, speed)
+                    if (used < 0) {
+                        pending.clear()
+                        return
+                    }
+                    val done = used - used % frameBytes
+                    if (done < heldBytes) {
+                        // Paused again mid-way: keep the rest, then this frame behind it.
+                        pending.position(done)
+                        pending.compact()
+                        hold(pcmBuffer, 0, size)
+                        return
+                    }
+                    pending.clear()
+                    fixLog("resume: wrote $heldBytes pending bytes ahead of new audio")
+                }
+
+                pcmBuffer.position(0)
+                pcmBuffer.limit(size)
+                val used = emit(pcmBuffer, size, track, sampleRate, channels, speed)
+                if (used in 0 until size) {
+                    val done = used - used % frameBytes
+                    hold(pcmBuffer, done, size - done)
                 }
             } catch (ise: IllegalStateException) {
                 Log.e(TAG, "AudioTrack write failed", ise)
@@ -367,6 +483,35 @@ class AudioEngine(
                 pcmBuffer.limit(pcmBuffer.capacity())
             }
         }
+    }
+
+    /**
+     * Sends [size] bytes of [input] (from index 0) to [track] at the current speed. Returns
+     * how many input bytes the track took, or -1 when the track was dropped with the rest.
+     * The software resampler cannot give back part of a chunk, so it reports the whole
+     * chunk as taken; only the native-rate path can come up short (a pause cut the write).
+     */
+    private fun emit(
+        input: ByteBuffer,
+        size: Int,
+        track: AudioTrack,
+        sampleRate: Int,
+        channels: Int,
+        speed: Float,
+    ): Int {
+        val targetRate = if (speed == 1f) sampleRate else (sampleRate * speed).toInt()
+        if (applyTrackRate(track, targetRate)) {
+            resetResampler()
+            input.position(0)
+            input.limit(size)
+            return writeToTrack(input, size, track)
+        }
+        // Device can't resample this far natively: play at the source rate and resample
+        // in software instead.
+        applyTrackRate(track, sampleRate)
+        val out = resamplePcmS16(input, size, channels, speed)
+        if (out.limit() > 0 && writeToTrack(out, out.limit(), track) < 0) return -1
+        return size
     }
 
     /**
@@ -443,11 +588,12 @@ class AudioEngine(
     }
 
     /**
-     * Writes to [track] under [writeLock]. Returns false when the write hung and was interrupted
-     * by the hang monitor: the track is then released (rest of this buffer dropped) and the next
-     * PCM frame recreates it through [ensureAudioTrack].
+     * Writes to [track] under [writeLock]. Returns the bytes written, which is less than
+     * [size] when pause() or flush() cut the blocking write short, or -1 when the track is
+     * gone: the write hung and was interrupted by the hang monitor (the track is released and
+     * the next PCM frame recreates it through [ensureAudioTrack]), or it failed.
      */
-    private fun writeToTrack(buffer: ByteBuffer, size: Int, track: AudioTrack): Boolean {
+    private fun writeToTrack(buffer: ByteBuffer, size: Int, track: AudioTrack): Int {
         writeWatchdog.beginWrite(track)
         var hung = false
         val written = try {
@@ -461,14 +607,17 @@ class AudioEngine(
                 "AudioTrack.write hung without playback progress ($written / $size bytes), rebuilding the track"
             )
             releaseAudioTrack()
-            return false
+            return -1
         }
         if (written < 0) {
             Log.e(TAG, "AudioTrack.write returned error: $written")
-        } else if (written < size) {
-            Log.w(TAG, "AudioTrack wrote $written / $size bytes (partial write)")
+            return -1
         }
-        return true
+        framesWritten += written / (2 * max(1, currentChannels))
+        if (written < size) {
+            Log.d(TAG, "AudioTrack wrote $written / $size bytes (write cut short by a pause)")
+        }
+        return written
     }
 
     /**
