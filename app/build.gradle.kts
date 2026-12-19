@@ -29,7 +29,7 @@ val minorVersion = 1
 val patchVersion = 0
 
 /** This mod's own number, the <n> in the release tag v2.1.0-nightcore.<n>. The update check compares it. */
-val modVersion = 4
+val modVersion = 5
 
 extensions.configure<ApplicationExtension>("android") {
     compileSdk = 37
